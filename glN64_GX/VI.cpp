@@ -72,7 +72,7 @@ void VI_UpdateSize()
 
 	u32 width = _SHIFTR( *REG.VI_WIDTH, 0, 12 );
 
-	VI.width = hEnd == hStart ? width : lrint(abs(hEnd - hStart) * xScale / 4) * 4;
+	VI.width = hEnd == hStart ? width : lrint(abs((int)(hEnd - hStart)) * xScale / 4) * 4;
 
 	if (VI.width > width) VI.width = width;
 
@@ -82,7 +82,7 @@ void VI_UpdateSize()
 	vStart  = vStart / 2 - 1;
 	vEnd    = vEnd   / 2 + 1;
 
-	VI.height = lrint(abs(vEnd - vStart) * yScale / 4) * 4;
+	VI.height = lrint(abs((int)(vEnd - vStart)) * yScale / 4) * 4;
 
 	if (VI.width == 0) VI.width = 320;
 	if (VI.height == 0) VI.height = 240;

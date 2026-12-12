@@ -30,7 +30,7 @@
 #define RECOMP_CACHE_SIZE (7*1024*1024)
 #endif
 
-extern unsigned int nextLRU;
+extern unsigned int nextLRU __attribute__((section(".sbss")));
 
 // Allocate and free memory to be used for recompiled code
 //   Any memory allocated this way can be freed at any time

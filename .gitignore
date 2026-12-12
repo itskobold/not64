@@ -1,0 +1,7 @@
+*.o
+*.d
+*.elf
+*.dol
+*.map
+.idea/
+.DS_Store

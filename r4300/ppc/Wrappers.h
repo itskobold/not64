@@ -32,7 +32,7 @@
 #define DYNAOFF_LR     12
 
 #define SDAREL(symbol) ({ short offset; \
-	__asm__("li %0,%1@sdarel" : "=r" (offset) : "U" (&symbol)); \
+	__asm__("li %0,%c1@sdarel" : "=r" (offset) : "i" (&symbol)); \
 	offset; })
 
 extern long long int reg[34] __attribute__((section(".sbss")));
@@ -40,7 +40,7 @@ extern unsigned long reg_cop0[32] __attribute__((section(".sbss")));
 extern float*  reg_cop1_simple[32] __attribute__((section(".sbss")));
 extern double* reg_cop1_double[32] __attribute__((section(".sbss")));
 
-extern int noCheckInterrupt;
+extern int noCheckInterrupt __attribute__((section(".sbss")));
 
 typedef enum { MEM_LW,   MEM_LH,   MEM_LB,   MEM_LD,
                MEM_ULW,                      MEM_ULD,

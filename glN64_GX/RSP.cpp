@@ -251,7 +251,10 @@ void RSP_ProcessDList()
 	RSP.halt = FALSE;
 	RSP.busy = TRUE;
 
-	gSP.matrix.stackSize = min( 32, *(u32*)&DMEM[0x0FE4] >> 6 );
+	{
+		u32 stackSize = *(u32*)&DMEM[0x0FE4] >> 6;
+		gSP.matrix.stackSize = stackSize < 32 ? stackSize : 32;
+	}
 	gSP.matrix.modelViewi = 0;
 	gSP.changed |= CHANGED_MATRIX;
 
