@@ -160,7 +160,12 @@ static struct {
   { "VideoWidth", &videoWidth, VIDEOWIDTH_640, VIDEOWIDTH_1440 },
   { "PixelClock", &pixelClock, PIXELCLOCK_AUTO, PIXELCLOCK_54MHZ },
   { "TrapFilter", &trapFilter, TRAPFILTER_DISABLE, TRAPFILTER_ENABLE },
+#ifdef PPC_DYNAREC
+  // The cached interpreter does not exist in dynarec builds
+  { "Core", ((char*)&dynacore)+3, DYNACORE_DYNAREC, DYNACORE_PURE_INTERP },
+#else
   { "Core", ((char*)&dynacore)+3, DYNACORE_INTERPRETER, DYNACORE_PURE_INTERP },
+#endif
   { "CountPerOp", ((char*)&count_per_op)+3, COUNT_PER_OP_1, COUNT_PER_OP_3 },
   { "NativeDevice", &nativeSaveDevice, NATIVESAVEDEVICE_SD, NATIVESAVEDEVICE_CARDB },
   { "StatesDevice", &saveStateDevice, SAVESTATEDEVICE_SD, SAVESTATEDEVICE_FAT },
@@ -754,25 +759,36 @@ void video_mode_init(GXRModeObj *videomode,unsigned int *fb1, unsigned int *fb2)
 	xfb[1] = fb2;
 }
 
+static inline bool isConfigLineEnd(char c){
+	return c == '\0' || c == '\n' || c == '\r';
+}
+
 void setOption(char* key, char* valuePointer){
 	bool isString = valuePointer[0] == '"';
-	char value = 0;
+	long value = 0;
 	
 	if(isString) {
 		char* p = valuePointer++;
-		while(*++p != '"');
+		while(!isConfigLineEnd(*++p) && *p != '"');
+		if(*p != '"') return; // Unterminated string: ignore it
 		*p = 0;
-	} else
-		value = atoi(valuePointer);
+	} else {
+		char* end;
+		value = strtol(valuePointer, &end, 10);
+		if(end == valuePointer) return; // Not a number
+	}
 	
 	for(unsigned int i=0; i<sizeof(OPTIONS)/sizeof(OPTIONS[0]); i++){
 		if(!strcmp(OPTIONS[i].key, key)){
 			if(isString) {
-				if(OPTIONS[i].max == CONFIG_STRING_TYPE)
+				if(OPTIONS[i].max == CONFIG_STRING_TYPE) {
 					strncpy(OPTIONS[i].value, valuePointer,
 					        CONFIG_STRING_SIZE-1);
-			} else if(value >= OPTIONS[i].min && value <= OPTIONS[i].max)
-				*OPTIONS[i].value = value;
+					OPTIONS[i].value[CONFIG_STRING_SIZE-1] = 0;
+				}
+			} else if(OPTIONS[i].max != CONFIG_STRING_TYPE &&
+			          value >= OPTIONS[i].min && value <= OPTIONS[i].max)
+				*OPTIONS[i].value = (char)value;
 			break;
 		}
 	}
@@ -780,18 +796,21 @@ void setOption(char* key, char* valuePointer){
 
 void handleConfigPair(char* kv){
 	char* vs = kv;
-	while(*vs != ' ' && *vs != '\t' && *vs != ':' && *vs != '=')
+	while(!isConfigLineEnd(*vs) &&
+	      *vs != ' ' && *vs != '\t' && *vs != ':' && *vs != '=')
 			++vs;
+	if(isConfigLineEnd(*vs)) return; // No separator: malformed line
 	*(vs++) = 0;
 	while(*vs == ' ' || *vs == '\t' || *vs == ':' || *vs == '=')
 			++vs;
+	if(isConfigLineEnd(*vs)) return; // No value
 
 	setOption(kv, vs);
 }
 
 void readConfig(FILE* f){
 	char line[256];
-	while(fgets(line, 256, f)){
+	while(fgets(line, sizeof(line), f)){
 		if(line[0] == '#') continue;
 		handleConfigPair(line);
 	}

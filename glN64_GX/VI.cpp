@@ -76,7 +76,8 @@ void VI_UpdateSize()
 
 	if (VI.width > width) VI.width = width;
 
-	yScale *= width  / VI.width;
+	if (VI.width)
+		yScale *= (f32)width / (f32)VI.width;
 	vEnd   += vStart % 2;
 	vStart += vEnd   % 2;
 	vStart  = vStart / 2 - 1;
@@ -472,6 +473,9 @@ void VI_GX_renderCpuFramebuffer()
 		return; 
 	}
 	VI_UpdateSize();
+	// The size comes from guest VI registers: keep it within GX texture limits
+	if (VI.width > GX_MAX_TEXTURE_SIZE) VI.width = GX_MAX_TEXTURE_SIZE;
+	if (VI.height > GX_MAX_TEXTURE_SIZE) VI.height = GX_MAX_TEXTURE_SIZE;
 	u32 FBtexW = (VI.width + 3) & ~3;
 	u32 FBtexH = (VI.height + 3) & ~3;
 
@@ -485,32 +489,56 @@ void VI_GX_renderCpuFramebuffer()
 		__lwp_heap_init(GXtexCache, memalign(32,GX_TEXTURE_CACHE_SIZE),GX_TEXTURE_CACHE_SIZE, 32);
 #endif //!HW_RVL
 	}
-	u16* FBtex = (u16*) __lwp_heap_allocate(GXtexCache,FBtexW*FBtexH*2);
-	while(!FBtex)
-	{
-		TextureCache_FreeNextTexture();
-		FBtex = (u16*) __lwp_heap_allocate(GXtexCache,FBtexW*FBtexH*2);
-	}
+	// VI_ORIGIN is a physical RDRAM address (not a display-list segment)
+	u32 is32 = ((*REG.VI_STATUS & 3) == 3);
+	u32 bpp = is32 ? 4 : 2;
+	u32 address = *REG.VI_ORIGIN & 0xFFFFFF;
+	u32 stride = _SHIFTR( *REG.VI_WIDTH, 0, 12 ) * bpp;
+
+	if ((*REG.VI_V_CURRENT_LINE & 1) && (address >= stride))
+		address -= stride;
+
+	// Only read lines that lie inside RDRAM; the rest of the texture is black
+	u32 lineBytes = FBtexW * bpp;
+	if (address + lineBytes > RDRAMSize)
+		return;
+	u32 lines = stride ? (RDRAMSize - address - lineBytes) / stride + 1 : FBtexH;
+	if (lines > FBtexH) lines = FBtexH;
+	int rows = lines >> 2;
+	int blankRows = (FBtexH >> 2) - rows;
+
+	u16* FBtex = (u16*) TextureCache_AllocGX( FBtexW*FBtexH*2, NULL );
+	if (!FBtex)
+		return;
 	GXTexObj	FBtexObj;
 
 	//N64 Framebuffer is in RGB5A1 format, so shift by 1 and retile.
 	GX_RedirectWriteGatherPipe(FBtex);
 
-	u32 address = RSP_SegmentToPhysical( *REG.VI_ORIGIN );
-	u32 stride = *REG.VI_WIDTH * 2;
+	if (is32) {
+		// RGBA8888: convert each texel to opaque RGB5A3, in 4x4 tiles
+		for (int r = 0; r < rows; r++) {
+			for (u32 tx = 0; tx < FBtexW; tx += 4) {
+				for (u32 k = 0; k < 4; k++) {
+					const u32 *src = (const u32*)&RDRAM[address + (r * 4 + k) * stride + tx * 4];
+					for (u32 l = 0; l < 4; l++) {
+						u32 c = src[l];
+						wgPipe->U16 = 0x8000 | ((c >> 17) & 0x7C00) | ((c >> 14) & 0x03E0) | ((c >> 11) & 0x001F);
+					}
+				}
+			}
+		}
+		rows = 0;
+	}
 
-	if (*REG.VI_V_CURRENT_LINE & 1)
-		address -= stride;
-
-	u8 *src1 = &RDRAM[address - 8];
+	u8 *src1 = &RDRAM[address] - 8;
 	u8 *src2 = src1 + stride;
 	u8 *src3 = src2 + stride;
 	u8 *src4 = src3 + stride;
 
 	int rowpitch = stride * 4 - (FBtexW * 2);
-	int rows = FBtexH >> 2;
 
-	while (rows--) {
+	while (rows-- > 0) {
 		int tiles = FBtexW >> 2;
 
 		do {
@@ -561,6 +589,10 @@ void VI_GX_renderCpuFramebuffer()
 		src3 += rowpitch;
 		src4 += rowpitch;
 	}
+
+	// Lines past the end of RDRAM
+	for (u32 n = blankRows * FBtexW * 4; n; n--)
+		wgPipe->U16 = 0x8000;
 
 	GX_RestoreWriteGatherPipe();
 

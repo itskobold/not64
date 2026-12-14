@@ -45,6 +45,22 @@ void FrameBuffer_Init()
 	frameBuffer.numBuffers = 0;
 }
 
+// A saved framebuffer is tagged by writing its own address into its first
+// word of RDRAM, so that a later texture load from it can be recognised.
+// Only addresses inside RDRAM are tagged or checked.
+void FrameBuffer_SetMarker( FrameBuffer *buffer )
+{
+	if (buffer->startAddress + 4 <= RDRAMSize)
+		*(u32*)&RDRAM[buffer->startAddress] = buffer->startAddress;
+}
+
+bool FrameBuffer_HasMarker( FrameBuffer *buffer )
+{
+	if (buffer->startAddress + 4 > RDRAMSize)
+		return false;
+	return (*(u32*)&RDRAM[buffer->startAddress] & 0xFFFEFFFE) == (buffer->startAddress & 0xFFFEFFFE);
+}
+
 void FrameBuffer_RemoveBottom()
 {
 	FrameBuffer *newBottom = frameBuffer.bottom->higher;
@@ -223,7 +239,7 @@ void FrameBuffer_SaveBuffer( u32 address, u16 size, u16 width, u16 height )
 			GX_SetCopyFilter(rmode->aa, rmode->sample_pattern, GX_TRUE, rmode->vfilter);
 #endif // __GX__
 
-			*(u32*)&RDRAM[current->startAddress] = current->startAddress;
+			FrameBuffer_SetMarker( current );
 
 			current->changed = TRUE;
 
@@ -314,12 +330,9 @@ void FrameBuffer_SaveBuffer( u32 address, u16 size, u16 width, u16 height )
 	current->texture->GXtexfmt = GX_TF_RGB565;
 #endif //!HW_RVL
 
-	current->texture->GXtexture = (u16*) __lwp_heap_allocate(GXtexCache,current->texture->textureBytes);
-	while(!current->texture->GXtexture)
-	{
-		TextureCache_FreeNextTexture();
-		current->texture->GXtexture = (u16*) __lwp_heap_allocate(GXtexCache,current->texture->textureBytes);
-	}
+	current->texture->GXtexture = (u16*) TextureCache_AllocGX( current->texture->textureBytes, current->texture );
+	if (!current->texture->GXtexture)
+		current->texture->textureBytes = 0; // Not copied: GX_CopyTex is skipped below
 #endif //__GX__
 	cache.cachedBytes += current->texture->textureBytes;
 
@@ -336,7 +349,7 @@ void FrameBuffer_SaveBuffer( u32 address, u16 size, u16 width, u16 height )
 	GX_SetCopyFilter(rmode->aa, rmode->sample_pattern, GX_TRUE, rmode->vfilter);
 #endif // __GX__
 
-	*(u32*)&RDRAM[current->startAddress] = current->startAddress;
+	FrameBuffer_SetMarker( current );
 
 	current->changed = TRUE;
 

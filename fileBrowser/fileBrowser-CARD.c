@@ -68,6 +68,9 @@ int fileBrowser_CARD_seekFile(fileBrowser_file* file, unsigned int where, unsign
 	return 0;
 }
 
+// Card saves start with a 0x40-byte comment block and the icon
+#define CARD_SAVE_HEADER_SIZE (0x40 + sizeof(CARDIcon))
+
 int fileBrowser_CARD_readFile(fileBrowser_file* file, void* buffer, unsigned int length){
 	char *tbuffer;
 	card_file CardFile;
@@ -75,26 +78,35 @@ int fileBrowser_CARD_readFile(fileBrowser_file* file, void* buffer, unsigned int
 	unsigned int SectorSize = 0;
   CARD_GetSectorSize (slot, &SectorSize);
     
-	if(CARD_Open(slot, (const char*)file->name, &CardFile) != CARD_ERROR_NOFILE){
-	  /* Allocate a temporary buffer */
-  	tbuffer = memalign(32,CardFile.len);
-	  /* Read the file */
-		if(CARD_Read(&CardFile,tbuffer, CardFile.len, 0) == 0){
-			file->offset += length;
-			memcpy(buffer,tbuffer+0x40+sizeof(CARDIcon),length);
-		}
-		else            /* card removed or read failed */
-		{
-  		if(tbuffer)
-		    free(tbuffer);
-      CARD_Close(&CardFile);
-      return -1;
-		}
-		if(tbuffer)
-		  free(tbuffer);
-    return length;  /* success! */
-  }
-  return -1;        /* file doesn't exist or other error */
+	if(CARD_Open(slot, (const char*)file->name, &CardFile) != CARD_ERROR_READY)
+		return -1;      /* file doesn't exist or other error */
+
+	/* The file must hold the header and all the data asked for */
+	if(CardFile.len < CARD_SAVE_HEADER_SIZE + length) {
+		CARD_Close(&CardFile);
+		return -1;
+	}
+
+	/* Allocate a temporary buffer */
+	tbuffer = memalign(32,CardFile.len);
+	if(!tbuffer) {
+		CARD_Close(&CardFile);
+		return -1;
+	}
+
+	/* Read the file */
+	if(CARD_Read(&CardFile,tbuffer, CardFile.len, 0) != 0) {
+		/* card removed or read failed */
+		free(tbuffer);
+		CARD_Close(&CardFile);
+		return -1;
+	}
+
+	file->offset += length;
+	memcpy(buffer,tbuffer+CARD_SAVE_HEADER_SIZE,length);
+	free(tbuffer);
+	CARD_Close(&CardFile);
+	return length;  /* success! */
 }
 
 int fileBrowser_CARD_writeFile(fileBrowser_file* file, void* buffer, unsigned int length){
@@ -103,57 +115,70 @@ int fileBrowser_CARD_writeFile(fileBrowser_file* file, void* buffer, unsigned in
 	card_stat CardStat;
 	int slot = file->discoffset;
 	char *tmpBuffer = NULL;
-	unsigned int status,SectorSize,newLength;
+	int opened = 0;
+	int result = -1;
+	unsigned int SectorSize = 0, newLength;
+	s32 status;
 	
-	newLength = length + sizeof(CARDIcon) + 0x40;
+	newLength = length + CARD_SAVE_HEADER_SIZE;
 	
-	CARD_GetSectorSize (slot, &SectorSize);
+	if(CARD_GetSectorSize (slot, &SectorSize) != CARD_ERROR_READY || !SectorSize)
+		return -1;
 
 	/* Round the size up to the SectorSize if needed, else leave it */
 	if(newLength % SectorSize)
 		newLength = (((newLength/SectorSize)*SectorSize) + SectorSize);
 
 	status = CARD_Open(slot, (const char*)file->name, &CardFile);
+	if(status == CARD_ERROR_READY && CardFile.len < newLength) {
+		/* An older, smaller save: replace it */
+		CARD_Close(&CardFile);
+		CARD_Delete(slot, (const char*)file->name);
+		status = CARD_ERROR_NOFILE;
+	}
 	/* if the open failed, then try to create it */
 	if(status == CARD_ERROR_NOFILE)
 		status = CARD_Create(slot, (const char*)file->name, newLength, &CardFile);
-	
-	if(status == CARD_ERROR_READY) { 
-	  /* Clear out the status */
-	  memset(&CardStat, 0, sizeof(card_stat));
-	  /* update status from the new file */
-	  CARD_GetStatus(slot,CardFile.filenum,&CardStat);	
+	if(status != CARD_ERROR_READY)
+		return -1;  /* failed to find or create a new file */
+	opened = 1;
+
+	tmpBuffer = memalign(32,newLength);
+	if(!tmpBuffer)
+		goto done;
+
+	/* Clear out the status */
+	memset(&CardStat, 0, sizeof(card_stat));
+	/* update status from the new file */
+	CARD_GetStatus(slot,CardFile.filenum,&CardStat);	
 	  
-	  time_t gc_time;
-	  gc_time = time (NULL);
-  	CardStat.icon_fmt = 2;
-	  CardStat.icon_speed = 1;
-	  CardStat.comment_addr = 0;
-	  CardStat.banner_fmt = 0;
-	  CardStat.icon_addr = 0x40;
-	  tmpBuffer = memalign(32,newLength);
-	  memset(tmpBuffer,0,newLength);
-	  strcpy(tmpBuffer,ctime (&gc_time));
-	  strcpy(tmpBuffer+0x20,file->name);
-	  memcpy(tmpBuffer+0x40,CARDIcon,sizeof(CARDIcon));       // copy icon
-	  memcpy(tmpBuffer+0x40+sizeof(CARDIcon),buffer,length);  // copy file data
-	  status = CARD_SetStatus(slot,CardFile.filenum,&CardStat);
-  }
-  		
-	if(status == CARD_ERROR_READY) {
-		if(CARD_Write(&CardFile, tmpBuffer, newLength, 0) == CARD_ERROR_READY) {
-			file->offset += length;
-			CARD_Close(&CardFile);
-			if(tmpBuffer)
-			  free(tmpBuffer);
-			return length;
-		}
-		if(tmpBuffer)
-		  free(tmpBuffer);
+	time_t gc_time;
+	gc_time = time (NULL);
+	CardStat.icon_fmt = 2;
+	CardStat.icon_speed = 1;
+	CardStat.comment_addr = 0;
+	CardStat.banner_fmt = 0;
+	CardStat.icon_addr = 0x40;
+	memset(tmpBuffer,0,newLength);
+	/* Two 32-byte comment strings: the date and the file name */
+	strncpy(tmpBuffer,ctime (&gc_time),0x1F);
+	strncpy(tmpBuffer+0x20,file->name,0x1F);
+	memcpy(tmpBuffer+0x40,CARDIcon,sizeof(CARDIcon));       // copy icon
+	memcpy(tmpBuffer+CARD_SAVE_HEADER_SIZE,buffer,length);  // copy file data
+	if(CARD_SetStatus(slot,CardFile.filenum,&CardStat) != CARD_ERROR_READY)
+		goto done;
+
+	if(CARD_Write(&CardFile, tmpBuffer, newLength, 0) == CARD_ERROR_READY) {
+		file->offset += length;
+		result = length;
 	}
+
+done:
 	if(tmpBuffer)
 		free(tmpBuffer);
-	return -1;  /* failed to find or create a new file */
+	if(opened)
+		CARD_Close(&CardFile);
+	return result;
 }
 
 int fileBrowser_CARD_init(fileBrowser_file* file) {

@@ -60,6 +60,10 @@ struct hle_t
     int hle_gfx;
     int hle_aud;
 
+    /* Placed before the scratch buffers below, so that a buffer overrun
+     * can never reach the ucode function pointers */
+    struct cached_ucodes_t cached_ucodes;
+
     /* alist.c */
     uint8_t alist_buffer[0x1000];
 
@@ -74,8 +78,6 @@ struct hle_t
 
     /* mp3.c */
     uint8_t  mp3_buffer[0x1000];
-
-    struct cached_ucodes_t cached_ucodes;
 };
 
 /* some mips interface interrupt flags */

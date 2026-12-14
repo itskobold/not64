@@ -656,6 +656,24 @@ BOOL TextureCache_Verify()
 	return TRUE;
 }
 
+#ifdef __GX__
+// Texture whose memory is being allocated, see TextureCache_AllocGX
+static CachedTexture *cachePinned = NULL;
+#endif // __GX__
+
+// Textures that must never be evicted: the dummy, the textures bound for
+// drawing (or being loaded into), and the one being allocated
+static BOOL TextureCache_IsPinned( CachedTexture *texture )
+{
+	return (texture == cache.dummy) ||
+	       (texture == cache.current[0]) ||
+	       (texture == cache.current[1])
+#ifdef __GX__
+	       || (texture == cachePinned)
+#endif // __GX__
+	       ;
+}
+
 void TextureCache_RemoveBottom()
 {
 	CachedTexture *newBottom = cache.bottom->higher;
@@ -744,10 +762,15 @@ CachedTexture *TextureCache_AddTop()
 	while ((cache.cachedBytes > cache.maxBytes) || cache.numCached > GX_MAX_TEXTURES)
 #endif //__GX__
 	{
-		if (cache.bottom != cache.dummy)
+		CachedTexture *victim = cache.bottom;
+		while (victim && TextureCache_IsPinned( victim ))
+			victim = victim->higher;
+		if (!victim)
+			break; // Everything left is in use
+		if (victim == cache.bottom)
 			TextureCache_RemoveBottom();
-		else if (cache.dummy->higher)
-			TextureCache_Remove( cache.dummy->higher );
+		else
+			TextureCache_Remove( victim );
 	}
 
 	CachedTexture *newtop = (CachedTexture*)malloc( sizeof( CachedTexture ) );
@@ -947,16 +970,17 @@ void TextureCache_LoadBackground( CachedTexture *texInfo )
 //	dest = (u32*)malloc( texInfo->textureBytes );
 
 	if (texInfo->textureBytes > 0)
-	{
-		dest = (u8*) __lwp_heap_allocate(GXtexCache,texInfo->textureBytes);
-		while(!dest)
-		{
-			TextureCache_FreeNextTexture();
-			dest = (u8*) __lwp_heap_allocate(GXtexCache,texInfo->textureBytes);
-		}
-	}
+		dest = TextureCache_AllocGX( texInfo->textureBytes, texInfo );
 	else
 		DEBUG_print((char*)"Textures: Trying to malloc a 0 byte GX texture",DBG_TXINFO);
+
+	if (!dest)
+	{
+		// No memory for it: leave it unloaded (drawn with the dummy texture)
+		texInfo->GXtexture = NULL;
+		texInfo->textureBytes = 0;
+		return;
+	}
 
 	clampSClamp = texInfo->width - 1;
 	clampTClamp = texInfo->height - 1;
@@ -1075,11 +1099,13 @@ void TextureCache_LoadBackground( CachedTexture *texInfo )
 		
 		texInfo->textureBytes <<= 2;
 
-		scaledDest = (u8*) __lwp_heap_allocate(GXtexCache,texInfo->textureBytes);
-		while(!scaledDest)
+		scaledDest = TextureCache_AllocGX( texInfo->textureBytes, texInfo );
+		if (!scaledDest)
 		{
-			TextureCache_FreeNextTexture();
-			scaledDest = (u8*) __lwp_heap_allocate(GXtexCache,texInfo->textureBytes);
+			__lwp_heap_free(GXtexCache, dest);
+			texInfo->GXtexture = NULL;
+			texInfo->textureBytes = 0;
+			return;
 		}
 
 		Interpolator* interpolator;
@@ -1230,16 +1256,17 @@ void TextureCache_Load( CachedTexture *texInfo )
 
 	texInfo->textureBytes = (texInfo->GXrealWidth * texInfo->GXrealHeight) * GXsize;
 	if (texInfo->textureBytes > 0)
-	{
-		dest = (u8*) __lwp_heap_allocate(GXtexCache,texInfo->textureBytes);
-		while(!dest)
-		{
-			TextureCache_FreeNextTexture();
-			dest = (u8*) __lwp_heap_allocate(GXtexCache,texInfo->textureBytes);
-		}
-	}
+		dest = TextureCache_AllocGX( texInfo->textureBytes, texInfo );
 	else
 		DEBUG_print((char*)"Textures: Trying to malloc a 0 byte GX texture",DBG_TXINFO);
+
+	if (!dest)
+	{
+		// No memory for it: leave it unloaded (drawn with the dummy texture)
+		texInfo->GXtexture = NULL;
+		texInfo->textureBytes = 0;
+		return;
+	}
 
 #endif // __GX__
 
@@ -1412,11 +1439,13 @@ void TextureCache_Load( CachedTexture *texInfo )
 		
 		texInfo->textureBytes <<= 2;
 
-		scaledDest = (u8*) __lwp_heap_allocate(GXtexCache,texInfo->textureBytes);
-		while(!scaledDest)
+		scaledDest = TextureCache_AllocGX( texInfo->textureBytes, texInfo );
+		if (!scaledDest)
 		{
-			TextureCache_FreeNextTexture();
-			scaledDest = (u8*) __lwp_heap_allocate(GXtexCache,texInfo->textureBytes);
+			__lwp_heap_free(GXtexCache, dest);
+			texInfo->GXtexture = NULL;
+			texInfo->textureBytes = 0;
+			return;
 		}
 
 		Interpolator* interpolator;
@@ -1580,6 +1609,8 @@ void TextureCache_ActivateTexture( u32 t, CachedTexture *texture )
 	DEBUG_print(txtbuffer,DBG_SDGECKOPRINT);
 #endif // GLN64_SDLOG
 	}
+	else if (texture->GXtexture == NULL && !OGL.GXrenderTexRect)
+		TextureCache_ActivateDummy( t ); // It could not be loaded
 #endif // __GX__
 
 	texture->lastDList = RSP.DList;
@@ -1616,6 +1647,22 @@ void TextureCache_ActivateDummy( u32 t )
 
 void TextureCache_UpdateBackground()
 {
+	// The image comes from guest data: keep it within GX limits and RDRAM
+	if (gSP.bgImage.width > GX_MAX_TEXTURE_SIZE)
+		gSP.bgImage.width = GX_MAX_TEXTURE_SIZE;
+	if (gSP.bgImage.height > GX_MAX_TEXTURE_SIZE)
+		gSP.bgImage.height = GX_MAX_TEXTURE_SIZE;
+	u32 bgBpl = gSP.bgImage.width << gSP.bgImage.size >> 1;
+	if (bgBpl && (gSP.bgImage.address < RDRAMSize) &&
+	    (gSP.bgImage.address + bgBpl * gSP.bgImage.height > RDRAMSize))
+		gSP.bgImage.height = (RDRAMSize - gSP.bgImage.address) / bgBpl;
+	if (!bgBpl || !gSP.bgImage.height || (gSP.bgImage.address >= RDRAMSize))
+	{
+		TextureCache_ActivateDummy( 0 );
+		cache.current[0] = cache.dummy;
+		return;
+	}
+
 	u32 numBytes = gSP.bgImage.width * gSP.bgImage.height << gSP.bgImage.size >> 1;
 	u32 hash;
 
@@ -2000,29 +2047,51 @@ void TextureCache_ActivateNoise( u32 t )
 }
 
 #ifdef __GX__
-void TextureCache_FreeNextTexture()
+BOOL TextureCache_FreeNextTexture()
 {
 	CachedTexture *current = cache.bottom;
-	if (!OGL.frameBufferTextures)
+	while (current)
 	{
-		if (current != cache.dummy)
-			TextureCache_RemoveBottom();
-		else if (cache.dummy->higher)
-			TextureCache_Remove( cache.dummy->higher );
-	}
-	else
-	{
-		while (current)
+		if (TextureCache_IsPinned( current ) ||
+		    (OGL.frameBufferTextures && current->frameBufferTexture && current->VIcount < 2))
+			current = current->higher;
+		else
 		{
-			if (current == cache.dummy || (current->frameBufferTexture && current->VIcount < 2))
-				current = current->higher;
+			if (current == cache.bottom)
+				TextureCache_RemoveBottom();
 			else
-			{
 				TextureCache_Remove( current );
-				return;
-			}
+			return TRUE;
 		}
-		FrameBuffer_RemoveBottom();
 	}
+	if (OGL.frameBufferTextures)
+	{
+		// Only recent framebuffer textures are left: drop the oldest one not in use
+		FrameBuffer *buffer = frameBuffer.bottom;
+		while (buffer && buffer->texture && TextureCache_IsPinned( buffer->texture ))
+			buffer = buffer->higher;
+		if (buffer)
+		{
+			if (buffer->texture)
+				buffer->texture->frameBufferTexture = FALSE;
+			FrameBuffer_Remove( buffer );
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+u8 *TextureCache_AllocGX( u32 bytes, CachedTexture *owner )
+{
+	if ((bytes == 0) || (bytes > GX_TEXTURE_CACHE_SIZE))
+		return NULL;
+
+	CachedTexture *oldPinned = cachePinned;
+	cachePinned = owner;
+	u8 *mem = (u8*) __lwp_heap_allocate(GXtexCache, bytes);
+	while (!mem && TextureCache_FreeNextTexture())
+		mem = (u8*) __lwp_heap_allocate(GXtexCache, bytes);
+	cachePinned = oldPinned;
+	return mem;
 }
 #endif // __GX__

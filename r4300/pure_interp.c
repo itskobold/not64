@@ -164,25 +164,13 @@ static void SYNC()
    interp_addr+=4;
 }
 
-#define DUMP_ON_BREAK
-#ifdef DUMP_ON_BREAK
-#include <ogc/pad.h>
-#endif
 static void BREAK(){
-#ifdef DUMP_ON_BREAK
 #ifdef DEBUGON
-	_break(); return;
+	_break();
 #endif
-	printf("-- BREAK @ %08x: DUMPING N64 REGISTERS --\n", interp_addr);
-	int i;
-	for(i=0; i<32; i+=4)
-		printf("r%2d: %08x  r%2d: %08x  r%2d: %08x  r%2d: %08x\n",
-		       i, (unsigned int)reg[i], i+1, (unsigned int)reg[i+1],
-		       i+2, (unsigned int)reg[i+2], i+3, (unsigned int)reg[i+3]);
-	printf("Press A to continue execution\n");
-	while(!(PAD_ButtonsHeld(0) & PAD_BUTTON_A));
-	while( (PAD_ButtonsHeld(0) & PAD_BUTTON_A));
-#endif
+	// Breakpoint exception (ExcCode 9): EPC points at the BREAK instruction
+	Cause = 9 << 2;
+	exception_general();
 }
 
 static void MFHI()
@@ -230,7 +218,8 @@ static void DSRAV()
 static void MULT()
 {
    long long int temp;
-   temp = rrs * rrt;
+   // MULT only uses the low 32 bits of each operand
+   temp = (long long)rrs32 * (long long)rrt32;
    hi = temp >> 32;
    lo = temp;
    sign_extended(lo);
@@ -249,27 +238,42 @@ static void MULTU()
 
 static void DIV()
 {
-   if (rrt32)
+   if (rrt32 == 0)
+     {
+	// VR4300 divide by zero: LO = rs<0 ? 1 : -1, HI = rs
+	lo = rrs32 < 0 ? 1 : -1;
+	hi = rrs32;
+     }
+   else if (rrs32 == (long)0x80000000 && rrt32 == -1)
+     {
+	lo = rrs32;
+	hi = 0;
+     }
+   else
      {
 	lo = rrs32 / rrt32;
 	hi = rrs32 % rrt32;
-	sign_extended(lo);
-	sign_extended(hi);
      }
-   else printf("div\n");
+   sign_extended(lo);
+   sign_extended(hi);
    interp_addr+=4;
 }
 
 static void DIVU()
 {
-   if (rrt32)
+   if (rrt32 == 0)
+     {
+	// VR4300 divide by zero: LO = all ones, HI = rs
+	lo = -1;
+	hi = rrs32;
+     }
+   else
      {
 	lo = (unsigned long)rrs32 / (unsigned long)rrt32;
 	hi = (unsigned long)rrs32 % (unsigned long)rrt32;
-	sign_extended(lo);
-	sign_extended(hi);
      }
-   else printf("divu\n");
+   sign_extended(lo);
+   sign_extended(hi);
    interp_addr+=4;
 }
 
@@ -348,23 +352,36 @@ static void DMULTU()
 
 static void DDIV()
 {
-   if (rrt)
+   if (rrt == 0)
+     {
+	lo = (long long int)rrs < 0 ? 1 : -1;
+	hi = rrs;
+     }
+   else if ((unsigned long long)rrs == 0x8000000000000000ULL && (long long int)rrt == -1)
+     {
+	lo = rrs;
+	hi = 0;
+     }
+   else
      {
 	lo = (long long int)rrs / (long long int)rrt;
 	hi = (long long int)rrs % (long long int)rrt;
      }
-   else printf("ddiv\n");
    interp_addr+=4;
 }
 
 static void DDIVU()
 {
-   if (rrt)
+   if (rrt == 0)
+     {
+	lo = -1;
+	hi = rrs;
+     }
+   else
      {
 	lo = (unsigned long long int)rrs / (unsigned long long int)rrt;
 	hi = (unsigned long long int)rrs % (unsigned long long int)rrt;
      }
-   else printf("ddivu\n");
    interp_addr+=4;
 }
 
@@ -459,18 +476,23 @@ static void DSUBU()
    interp_addr+=4;
 }
 
-static void TEQ()
+// Trap exception (ExcCode 13): EPC points at the trapping instruction
+static void trap_if(int cond)
 {
-   if (rrs == rrt)
+   if (cond)
      {
-	printf("trap exception in teq\n");
-	stop=1;
-#ifdef DEBUGON
-  _break();
-#endif     
+	Cause = 13 << 2;
+	exception_general();
      }
-   interp_addr+=4;
+   else interp_addr+=4;
 }
+
+static void TGE()  { trap_if((long long)rrs >= (long long)rrt); }
+static void TGEU() { trap_if((unsigned long long)rrs >= (unsigned long long)rrt); }
+static void TLT()  { trap_if((long long)rrs < (long long)rrt); }
+static void TLTU() { trap_if((unsigned long long)rrs < (unsigned long long)rrt); }
+static void TEQ()  { trap_if(rrs == rrt); }
+static void TNE()  { trap_if(rrs != rrt); }
 
 static void DSLL()
 {
@@ -516,7 +538,7 @@ static void (*interp_special[64])(void) =
    MULT, MULTU, DIV , DIVU, DMULT  , DMULTU, DDIV  , DDIVU ,
    ADD , ADDU , SUB , SUBU, AND    , OR    , XOR   , NOR   ,
    NI  , NI   , SLT , SLTU, DADD   , DADDU , DSUB  , DSUBU ,
-   NI  , NI   , NI  , NI  , TEQ    , NI    , NI    , NI    ,
+   TGE , TGEU , TLT , TLTU, TEQ    , NI    , TNE   , NI    ,
    DSLL, NI   , DSRL, DSRA, DSLL32 , NI    , DSRL32, DSRA32
 };
 
@@ -792,10 +814,17 @@ static void BGEZALL()
    if (next_interupt <= Count) gen_interupt();
 }
 
+static void TGEI()  { trap_if((long long)irs >= (long long)iimmediate); }
+static void TGEIU() { trap_if((unsigned long long)irs >= (unsigned long long)(long long)iimmediate); }
+static void TLTI()  { trap_if((long long)irs < (long long)iimmediate); }
+static void TLTIU() { trap_if((unsigned long long)irs < (unsigned long long)(long long)iimmediate); }
+static void TEQI()  { trap_if((long long)irs == (long long)iimmediate); }
+static void TNEI()  { trap_if((long long)irs != (long long)iimmediate); }
+
 static void (*interp_regimm[32])(void) =
 {
    BLTZ  , BGEZ  , BLTZL  , BGEZL  , NI, NI, NI, NI,
-   NI    , NI    , NI     , NI     , NI, NI, NI, NI,
+   TGEI  , TGEIU , TLTI   , TLTIU  , TEQI, NI, TNEI, NI,
    BLTZAL, BGEZAL, BLTZALL, BGEZALL, NI, NI, NI, NI,
    NI    , NI    , NI     , NI     , NI, NI, NI, NI
 };
@@ -819,112 +848,112 @@ static void TLBWI()
 {
    unsigned int i;
 
-   if (tlb_e[Index&0x3F].v_even)
+   if (tlb_e[Index&0x1F].v_even)
      {
-	for (i=tlb_e[Index&0x3F].start_even; i<tlb_e[Index&0x3F].end_even; i+=0x1000)
+	for (i=tlb_e[Index&0x1F].start_even; i<tlb_e[Index&0x1F].end_even; i+=0x1000)
 #ifdef USE_TLB_CACHE
 	  TLBCache_set_r(i>>12, 0);
 #else
 	  tlb_LUT_r[i>>12] = 0;
 #endif
-	if (tlb_e[Index&0x3F].d_even)
-	  for (i=tlb_e[Index&0x3F].start_even; i<tlb_e[Index&0x3F].end_even; i+=0x1000)
+	if (tlb_e[Index&0x1F].d_even)
+	  for (i=tlb_e[Index&0x1F].start_even; i<tlb_e[Index&0x1F].end_even; i+=0x1000)
 #ifdef USE_TLB_CACHE
 	    TLBCache_set_w(i>>12, 0);
 #else
 	    tlb_LUT_w[i>>12] = 0;
 #endif
      }
-   if (tlb_e[Index&0x3F].v_odd)
+   if (tlb_e[Index&0x1F].v_odd)
      {
-	for (i=tlb_e[Index&0x3F].start_odd; i<tlb_e[Index&0x3F].end_odd; i+=0x1000)
+	for (i=tlb_e[Index&0x1F].start_odd; i<tlb_e[Index&0x1F].end_odd; i+=0x1000)
 #ifdef USE_TLB_CACHE
 	  TLBCache_set_r(i>>12, 0);
 #else
 	  tlb_LUT_r[i>>12] = 0;
 #endif
-	if (tlb_e[Index&0x3F].d_odd)
-	  for (i=tlb_e[Index&0x3F].start_odd; i<tlb_e[Index&0x3F].end_odd; i+=0x1000)
+	if (tlb_e[Index&0x1F].d_odd)
+	  for (i=tlb_e[Index&0x1F].start_odd; i<tlb_e[Index&0x1F].end_odd; i+=0x1000)
 #ifdef USE_TLB_CACHE
 	    TLBCache_set_w(i>>12, 0);
 #else
 	    tlb_LUT_w[i>>12] = 0;
 #endif
      }
-   tlb_e[Index&0x3F].g = (EntryLo0 & EntryLo1 & 1);
-   tlb_e[Index&0x3F].pfn_even = (EntryLo0 & 0x3FFFFFC0) >> 6;
-   tlb_e[Index&0x3F].pfn_odd = (EntryLo1 & 0x3FFFFFC0) >> 6;
-   tlb_e[Index&0x3F].c_even = (EntryLo0 & 0x38) >> 3;
-   tlb_e[Index&0x3F].c_odd = (EntryLo1 & 0x38) >> 3;
-   tlb_e[Index&0x3F].d_even = (EntryLo0 & 0x4) >> 2;
-   tlb_e[Index&0x3F].d_odd = (EntryLo1 & 0x4) >> 2;
-   tlb_e[Index&0x3F].v_even = (EntryLo0 & 0x2) >> 1;
-   tlb_e[Index&0x3F].v_odd = (EntryLo1 & 0x2) >> 1;
-   tlb_e[Index&0x3F].asid = (EntryHi & 0xFF);
-   tlb_e[Index&0x3F].vpn2 = (EntryHi & 0xFFFFE000) >> 13;
-   //tlb_e[Index&0x3F].r = (EntryHi & 0xC000000000000000LL) >> 62;
-   tlb_e[Index&0x3F].mask = (PageMask & 0x1FFE000) >> 13;
+   tlb_e[Index&0x1F].g = (EntryLo0 & EntryLo1 & 1);
+   tlb_e[Index&0x1F].pfn_even = (EntryLo0 & 0x3FFFFFC0) >> 6;
+   tlb_e[Index&0x1F].pfn_odd = (EntryLo1 & 0x3FFFFFC0) >> 6;
+   tlb_e[Index&0x1F].c_even = (EntryLo0 & 0x38) >> 3;
+   tlb_e[Index&0x1F].c_odd = (EntryLo1 & 0x38) >> 3;
+   tlb_e[Index&0x1F].d_even = (EntryLo0 & 0x4) >> 2;
+   tlb_e[Index&0x1F].d_odd = (EntryLo1 & 0x4) >> 2;
+   tlb_e[Index&0x1F].v_even = (EntryLo0 & 0x2) >> 1;
+   tlb_e[Index&0x1F].v_odd = (EntryLo1 & 0x2) >> 1;
+   tlb_e[Index&0x1F].asid = (EntryHi & 0xFF);
+   tlb_e[Index&0x1F].vpn2 = (EntryHi & 0xFFFFE000) >> 13;
+   //tlb_e[Index&0x1F].r = (EntryHi & 0xC000000000000000LL) >> 62;
+   tlb_e[Index&0x1F].mask = (PageMask & 0x1FFE000) >> 13;
 
-   tlb_e[Index&0x3F].start_even = tlb_e[Index&0x3F].vpn2 << 13;
-   tlb_e[Index&0x3F].end_even = tlb_e[Index&0x3F].start_even+
-     (tlb_e[Index&0x3F].mask << 12) + 0xFFF;
-   tlb_e[Index&0x3F].phys_even = tlb_e[Index&0x3F].pfn_even << 12;
+   tlb_e[Index&0x1F].start_even = tlb_e[Index&0x1F].vpn2 << 13;
+   tlb_e[Index&0x1F].end_even = tlb_e[Index&0x1F].start_even+
+     (tlb_e[Index&0x1F].mask << 12) + 0xFFF;
+   tlb_e[Index&0x1F].phys_even = tlb_e[Index&0x1F].pfn_even << 12;
 
-   if (tlb_e[Index&0x3F].v_even)
+   if (tlb_e[Index&0x1F].v_even)
      {
-	if (tlb_e[Index&0x3F].start_even < tlb_e[Index&0x3F].end_even &&
-	    !(tlb_e[Index&0x3F].start_even >= 0x80000000 &&
-	    tlb_e[Index&0x3F].end_even < 0xC0000000) &&
-	    tlb_e[Index&0x3F].phys_even < 0x20000000)
+	if (tlb_e[Index&0x1F].start_even < tlb_e[Index&0x1F].end_even &&
+	    !(tlb_e[Index&0x1F].start_even >= 0x80000000 &&
+	    tlb_e[Index&0x1F].end_even < 0xC0000000) &&
+	    tlb_e[Index&0x1F].phys_even < 0x20000000)
 	  {
-	     for (i=tlb_e[Index&0x3F].start_even;i<tlb_e[Index&0x3F].end_even;i+=0x1000)
+	     for (i=tlb_e[Index&0x1F].start_even;i<tlb_e[Index&0x1F].end_even;i+=0x1000)
 #ifdef USE_TLB_CACHE
 		TLBCache_set_r(i>>12, 0x80000000 |
-	       (tlb_e[Index&0x3F].phys_even + (i - tlb_e[Index&0x3F].start_even + 0xFFF)));
+	       (tlb_e[Index&0x1F].phys_even + (i - tlb_e[Index&0x1F].start_even + 0xFFF)));
 #else
 	       tlb_LUT_r[i>>12] = 0x80000000 |
-	       (tlb_e[Index&0x3F].phys_even + (i - tlb_e[Index&0x3F].start_even + 0xFFF));
+	       (tlb_e[Index&0x1F].phys_even + (i - tlb_e[Index&0x1F].start_even + 0xFFF));
 #endif
-	     if (tlb_e[Index&0x3F].d_even)
-	       for (i=tlb_e[Index&0x3F].start_even;i<tlb_e[Index&0x3F].end_even;i+=0x1000)
+	     if (tlb_e[Index&0x1F].d_even)
+	       for (i=tlb_e[Index&0x1F].start_even;i<tlb_e[Index&0x1F].end_even;i+=0x1000)
 #ifdef USE_TLB_CACHE
 		TLBCache_set_w(i>>12, 0x80000000 |
-	       (tlb_e[Index&0x3F].phys_even + (i - tlb_e[Index&0x3F].start_even + 0xFFF)));
+	       (tlb_e[Index&0x1F].phys_even + (i - tlb_e[Index&0x1F].start_even + 0xFFF)));
 #else
 		 tlb_LUT_w[i>>12] = 0x80000000 |
-	       (tlb_e[Index&0x3F].phys_even + (i - tlb_e[Index&0x3F].start_even + 0xFFF));
+	       (tlb_e[Index&0x1F].phys_even + (i - tlb_e[Index&0x1F].start_even + 0xFFF));
 #endif
 	  }
      }
 
-   tlb_e[Index&0x3F].start_odd = tlb_e[Index&0x3F].end_even+1;
-   tlb_e[Index&0x3F].end_odd = tlb_e[Index&0x3F].start_odd+
-     (tlb_e[Index&0x3F].mask << 12) + 0xFFF;
-   tlb_e[Index&0x3F].phys_odd = tlb_e[Index&0x3F].pfn_odd << 12;
+   tlb_e[Index&0x1F].start_odd = tlb_e[Index&0x1F].end_even+1;
+   tlb_e[Index&0x1F].end_odd = tlb_e[Index&0x1F].start_odd+
+     (tlb_e[Index&0x1F].mask << 12) + 0xFFF;
+   tlb_e[Index&0x1F].phys_odd = tlb_e[Index&0x1F].pfn_odd << 12;
 
-   if (tlb_e[Index&0x3F].v_odd)
+   if (tlb_e[Index&0x1F].v_odd)
      {
-	if (tlb_e[Index&0x3F].start_odd < tlb_e[Index&0x3F].end_odd &&
-	    !(tlb_e[Index&0x3F].start_odd >= 0x80000000 &&
-	    tlb_e[Index&0x3F].end_odd < 0xC0000000) &&
-	    tlb_e[Index&0x3F].phys_odd < 0x20000000)
+	if (tlb_e[Index&0x1F].start_odd < tlb_e[Index&0x1F].end_odd &&
+	    !(tlb_e[Index&0x1F].start_odd >= 0x80000000 &&
+	    tlb_e[Index&0x1F].end_odd < 0xC0000000) &&
+	    tlb_e[Index&0x1F].phys_odd < 0x20000000)
 	  {
-	     for (i=tlb_e[Index&0x3F].start_odd;i<tlb_e[Index&0x3F].end_odd;i+=0x1000)
+	     for (i=tlb_e[Index&0x1F].start_odd;i<tlb_e[Index&0x1F].end_odd;i+=0x1000)
 #ifdef USE_TLB_CACHE
 		TLBCache_set_r(i>>12, 0x80000000 |
-	       (tlb_e[Index&0x3F].phys_odd + (i - tlb_e[Index&0x3F].start_odd + 0xFFF)));
+	       (tlb_e[Index&0x1F].phys_odd + (i - tlb_e[Index&0x1F].start_odd + 0xFFF)));
 #else
 	       tlb_LUT_r[i>>12] = 0x80000000 |
-	       (tlb_e[Index&0x3F].phys_odd + (i - tlb_e[Index&0x3F].start_odd + 0xFFF));
+	       (tlb_e[Index&0x1F].phys_odd + (i - tlb_e[Index&0x1F].start_odd + 0xFFF));
 #endif
-	     if (tlb_e[Index&0x3F].d_odd)
-	       for (i=tlb_e[Index&0x3F].start_odd;i<tlb_e[Index&0x3F].end_odd;i+=0x1000)
+	     if (tlb_e[Index&0x1F].d_odd)
+	       for (i=tlb_e[Index&0x1F].start_odd;i<tlb_e[Index&0x1F].end_odd;i+=0x1000)
 #ifdef USE_TLB_CACHE
 		TLBCache_set_w(i>>12, 0x80000000 |
-	       (tlb_e[Index&0x3F].phys_odd + (i - tlb_e[Index&0x3F].start_odd + 0xFFF)));
+	       (tlb_e[Index&0x1F].phys_odd + (i - tlb_e[Index&0x1F].start_odd + 0xFFF)));
 #else
 		 tlb_LUT_w[i>>12] = 0x80000000 |
-	       (tlb_e[Index&0x3F].phys_odd + (i - tlb_e[Index&0x3F].start_odd + 0xFFF));
+	       (tlb_e[Index&0x1F].phys_odd + (i - tlb_e[Index&0x1F].start_odd + 0xFFF));
 #endif
 	  }
      }
@@ -935,7 +964,10 @@ static void TLBWR()
 {
 	unsigned int i;
 	update_count();
-	Random = (Count / count_per_op % (32 - Wired)) + Wired;
+	{
+		unsigned int w = Wired & 0x1F;
+		Random = (w + (Count / count_per_op) % (32 - w)) & 0x1F;
+	}
 
 	if (tlb_e[Random].v_even){
 		for (i=tlb_e[Random].start_even; i<tlb_e[Random].end_even; i+=0x1000)
@@ -1032,7 +1064,7 @@ static void TLBWR()
 			if (tlb_e[Random].d_odd)
 				for (i=tlb_e[Random].start_odd;i<tlb_e[Random].end_odd;i+=0x1000)
 #ifdef USE_TLB_CACHE
-					TLBCache_set_w(i>>2, 0x80000000 |
+					TLBCache_set_w(i>>12, 0x80000000 |
 						(tlb_e[Random].phys_odd + (i - tlb_e[Random].start_odd + 0xFFF)));
 #else
 					tlb_LUT_w[i>>12] = 0x80000000 |
@@ -1067,11 +1099,9 @@ static void ERET()
    update_count();
    if (Status & 0x4)
      {
-	printf("erreur dans ERET\n");
-	stop=1;
-#ifdef DEBUGON
-  _break();
-#endif     
+	// Error level: return through ErrorEPC and clear ERL
+	Status &= ~0x4;
+	interp_addr = ErrorEPC;
      }
    else
      {
@@ -1100,12 +1130,20 @@ static void MFC0()
 {
    switch(PC->f.r.nrd)
      {
-      case 1:
-	printf("lecture de Random\n");
-	stop=1;
-#ifdef DEBUGON
-  _break();
-#endif     
+      case 1:    // Random
+	update_count();
+	{
+	   unsigned int w = Wired & 0x1F;
+	   Random = (w + (Count / count_per_op) % (32 - w)) & 0x1F;
+	}
+	rrt32 = Random;
+	sign_extended(rrt);
+	break;
+      case 9:    // Count
+	update_count();
+	rrt32 = Count;
+	sign_extended(rrt);
+	break;
       default:
 	rrt32 = reg_cop0[PC->f.r.nrd];
 	sign_extended(rrt);
@@ -1118,15 +1156,8 @@ static void MTC0()
    switch(PC->f.r.nrd)
      {
       case 0:    // Index
-	Index = rrt & 0x8000003F;
-	if ((Index & 0x3F) > 31)
-	  {
-	     printf ("il y a plus de 32 TLB\n");
-	     stop=1;
-#ifdef DEBUGON
-       _break();
-#endif     
-	  }
+	// Only 32 TLB entries exist: bit 5 of Index is not writable
+	Index = rrt & 0x8000001F;
 	break;
       case 1:    // Random
 	break;
@@ -1143,7 +1174,7 @@ static void MTC0()
 	PageMask = rrt & 0x01FFE000;
 	break;
       case 6:    // Wired
-	Wired = rrt;
+	Wired = rrt & 0x3F;
 	Random = 31;
 	break;
       case 8:    // BadVAddr
@@ -1175,15 +1206,13 @@ static void MTC0()
 	interp_addr-=4;
 	break;
       case 13:   // Cause
-	if (rrt!=0)
-	  {
-	     printf("�criture dans Cause\n");
-	     stop = 1;
-#ifdef DEBUGON
-       _break();
-#endif     
-	  }
-	else Cause = rrt;
+	// Only the software interrupt bits IP0/IP1 are writable
+	Cause = (Cause & ~0x300) | (rrt & 0x300);
+	update_count();
+	interp_addr+=4;
+	check_interupt();
+	if (next_interupt <= Count) gen_interupt();
+	interp_addr-=4;
 	break;
       case 14:   // EPC
 	EPC = rrt;
@@ -1365,6 +1394,71 @@ static void (*interp_cop1_bc[4])(void) =
    BC1FL, BC1TL
 };
 
+static inline int fpu_isnan_s(float *f)
+{
+   union { float f; unsigned int u; } v;
+   v.f = *f;
+   return (v.u & 0x7F800000) == 0x7F800000 && (v.u & 0x007FFFFF);
+}
+
+static inline int fpu_isnan_d(double *d)
+{
+   union { double d; unsigned long long u; } v;
+   v.d = *d;
+   return (v.u & 0x7FF0000000000000ULL) == 0x7FF0000000000000ULL &&
+          (v.u & 0x000FFFFFFFFFFFFFULL);
+}
+
+/* A signalling compare saw a NaN: set the Invalid cause and flag bits, and
+ * take a floating-point exception only if the Invalid enable bit is set.
+ * Returns 1 if the exception was taken. */
+static int fpu_compare_invalid(void)
+{
+   FCR31 |= 0x10040;
+   if (FCR31 & 0x800)
+     {
+	Cause = 15 << 2;
+	exception_general();
+	return 1;
+     }
+   return 0;
+}
+
+/* Float to integer conversions. The VR4300 rounding modes (FCR31 RM) are
+ * applied explicitly, since the host FPU always runs round-to-nearest here.
+ * Out-of-range results saturate, as PowerPC fctiw does. */
+#define FPU_RM_NEAREST 0
+#define FPU_RM_ZERO    1
+#define FPU_RM_UP      2
+#define FPU_RM_DOWN    3
+
+static double fpu_apply_rounding(double x, int mode)
+{
+   switch (mode & 3)
+     {
+      case FPU_RM_NEAREST: return rint(x);
+      case FPU_RM_ZERO:    return trunc(x);
+      case FPU_RM_UP:      return ceil(x);
+      default:             return floor(x);
+     }
+}
+
+static long fpu_to_w(double x, int mode)
+{
+   x = fpu_apply_rounding(x, mode);
+   if (!(x >= -2147483648.0)) return (long)0x80000000;
+   if (x > 2147483647.0) return 0x7FFFFFFF;
+   return (long)x;
+}
+
+static long long fpu_to_l(double x, int mode)
+{
+   x = fpu_apply_rounding(x, mode);
+   if (!(x >= -9223372036854775808.0)) return (long long)0x8000000000000000ULL;
+   if (x >= 9223372036854775808.0) return 0x7FFFFFFFFFFFFFFFLL;
+   return (long long)x;
+}
+
 static void ADD_S()
 {
    set_rounding();
@@ -1431,57 +1525,49 @@ static void NEG_S()
 
 static void ROUND_L_S()
 {
-   set_round();
-   *((long long*)(reg_cop1_double[cffd])) = *reg_cop1_simple[cffs];
+   *((long long*)(reg_cop1_double[cffd])) = fpu_to_l(*reg_cop1_simple[cffs], FPU_RM_NEAREST);
    interp_addr+=4;
 }
 
 static void TRUNC_L_S()
 {
-   set_trunc();
-   *((long long*)(reg_cop1_double[cffd])) = *reg_cop1_simple[cffs];
+   *((long long*)(reg_cop1_double[cffd])) = fpu_to_l(*reg_cop1_simple[cffs], FPU_RM_ZERO);
    interp_addr+=4;
 }
 
 static void CEIL_L_S()
 {
-   set_ceil();
-   *((long long*)(reg_cop1_double[cffd])) = *reg_cop1_simple[cffs];
+   *((long long*)(reg_cop1_double[cffd])) = fpu_to_l(*reg_cop1_simple[cffs], FPU_RM_UP);
    interp_addr+=4;
 }
 
 static void FLOOR_L_S()
 {
-   set_floor();
-   *((long long*)(reg_cop1_double[cffd])) = *reg_cop1_simple[cffs];
+   *((long long*)(reg_cop1_double[cffd])) = fpu_to_l(*reg_cop1_simple[cffs], FPU_RM_DOWN);
    interp_addr+=4;
 }
 
 static void ROUND_W_S()
 {
-   set_round();
-   *((long*)reg_cop1_simple[cffd]) = *reg_cop1_simple[cffs];
+   *((long*)reg_cop1_simple[cffd]) = fpu_to_w(*reg_cop1_simple[cffs], FPU_RM_NEAREST);
    interp_addr+=4;
 }
 
 static void TRUNC_W_S()
 {
-   set_trunc();
-   *((long*)reg_cop1_simple[cffd]) = *reg_cop1_simple[cffs];
+   *((long*)reg_cop1_simple[cffd]) = fpu_to_w(*reg_cop1_simple[cffs], FPU_RM_ZERO);
    interp_addr+=4;
 }
 
 static void CEIL_W_S()
 {
-   set_ceil();
-   *((long*)reg_cop1_simple[cffd]) = *reg_cop1_simple[cffs];
+   *((long*)reg_cop1_simple[cffd]) = fpu_to_w(*reg_cop1_simple[cffs], FPU_RM_UP);
    interp_addr+=4;
 }
 
 static void FLOOR_W_S()
 {
-   set_floor();
-   *((long*)reg_cop1_simple[cffd]) = *reg_cop1_simple[cffs];
+   *((long*)reg_cop1_simple[cffd]) = fpu_to_w(*reg_cop1_simple[cffs], FPU_RM_DOWN);
    interp_addr+=4;
 }
 
@@ -1494,15 +1580,13 @@ static void CVT_D_S()
 
 static void CVT_W_S()
 {
-   set_rounding();
-   *((long*)reg_cop1_simple[cffd]) = *reg_cop1_simple[cffs];
+   *((long*)reg_cop1_simple[cffd]) = fpu_to_w(*reg_cop1_simple[cffs], (FCR31 & 3));
    interp_addr+=4;
 }
 
 static void CVT_L_S()
 {
-   set_rounding();
-   *((long long*)(reg_cop1_double[cffd])) = *reg_cop1_simple[cffs];
+   *((long long*)(reg_cop1_double[cffd])) = fpu_to_l(*reg_cop1_simple[cffs], (FCR31 & 3));
    interp_addr+=4;
 }
 
@@ -1514,7 +1598,7 @@ static void C_F_S()
 
 static void C_UN_S()
 {
-   if (isnan(*reg_cop1_simple[cffs]) || isnan(*reg_cop1_simple[cfft]))
+   if (fpu_isnan_s(reg_cop1_simple[cffs]) || fpu_isnan_s(reg_cop1_simple[cfft]))
      FCR31 |= 0x800000;
    else FCR31 &= ~0x800000;
    interp_addr+=4;
@@ -1522,7 +1606,7 @@ static void C_UN_S()
 
 static void C_EQ_S()
 {
-   if (!isnan(*reg_cop1_simple[cffs]) && !isnan(*reg_cop1_simple[cfft]) &&
+   if (!fpu_isnan_s(reg_cop1_simple[cffs]) && !fpu_isnan_s(reg_cop1_simple[cfft]) &&
        *reg_cop1_simple[cffs] == *reg_cop1_simple[cfft])
      FCR31 |= 0x800000;
    else FCR31 &= ~0x800000;
@@ -1531,7 +1615,7 @@ static void C_EQ_S()
 
 static void C_UEQ_S()
 {
-   if (isnan(*reg_cop1_simple[cffs]) || isnan(*reg_cop1_simple[cfft]) ||
+   if (fpu_isnan_s(reg_cop1_simple[cffs]) || fpu_isnan_s(reg_cop1_simple[cfft]) ||
        *reg_cop1_simple[cffs] == *reg_cop1_simple[cfft])
      FCR31 |= 0x800000;
    else FCR31 &= ~0x800000;
@@ -1540,7 +1624,7 @@ static void C_UEQ_S()
 
 static void C_OLT_S()
 {
-   if (!isnan(*reg_cop1_simple[cffs]) && !isnan(*reg_cop1_simple[cfft]) &&
+   if (!fpu_isnan_s(reg_cop1_simple[cffs]) && !fpu_isnan_s(reg_cop1_simple[cfft]) &&
        *reg_cop1_simple[cffs] < *reg_cop1_simple[cfft])
      FCR31 |= 0x800000;
    else FCR31 &= ~0x800000;
@@ -1549,7 +1633,7 @@ static void C_OLT_S()
 
 static void C_ULT_S()
 {
-   if (isnan(*reg_cop1_simple[cffs]) || isnan(*reg_cop1_simple[cfft]) ||
+   if (fpu_isnan_s(reg_cop1_simple[cffs]) || fpu_isnan_s(reg_cop1_simple[cfft]) ||
        *reg_cop1_simple[cffs] < *reg_cop1_simple[cfft])
      FCR31 |= 0x800000;
    else FCR31 &= ~0x800000;
@@ -1558,7 +1642,7 @@ static void C_ULT_S()
 
 static void C_OLE_S()
 {
-   if (!isnan(*reg_cop1_simple[cffs]) && !isnan(*reg_cop1_simple[cfft]) &&
+   if (!fpu_isnan_s(reg_cop1_simple[cffs]) && !fpu_isnan_s(reg_cop1_simple[cfft]) &&
        *reg_cop1_simple[cffs] <= *reg_cop1_simple[cfft])
      FCR31 |= 0x800000;
    else FCR31 &= ~0x800000;
@@ -1567,7 +1651,7 @@ static void C_OLE_S()
 
 static void C_ULE_S()
 {
-   if (isnan(*reg_cop1_simple[cffs]) || isnan(*reg_cop1_simple[cfft]) ||
+   if (fpu_isnan_s(reg_cop1_simple[cffs]) || fpu_isnan_s(reg_cop1_simple[cfft]) ||
        *reg_cop1_simple[cffs] <= *reg_cop1_simple[cfft])
      FCR31 |= 0x800000;
    else FCR31 &= ~0x800000;
@@ -1576,42 +1660,28 @@ static void C_ULE_S()
 
 static void C_SF_S()
 {
-   if (isnan(*reg_cop1_simple[cffs]) || isnan(*reg_cop1_simple[cfft]))
-     {
-	printf("Invalid operation exception in C opcode\n");
-	stop=1;
-#ifdef DEBUGON
-  _break();
-#endif     
-     }
-   FCR31 &= ~0x800000;
+   int unordered = fpu_isnan_s(reg_cop1_simple[cffs]) || fpu_isnan_s(reg_cop1_simple[cfft]);
+   if (unordered && fpu_compare_invalid()) return;
+   if (0)
+     FCR31 |= 0x800000;
+   else FCR31 &= ~0x800000;
    interp_addr+=4;
 }
 
 static void C_NGLE_S()
 {
-   if (isnan(*reg_cop1_simple[cffs]) || isnan(*reg_cop1_simple[cfft]))
-     {
-	printf("Invalid operation exception in C opcode\n");
-	stop=1;
-#ifdef DEBUGON
-  _break();
-#endif     
-     }
-   FCR31 &= ~0x800000;
+   int unordered = fpu_isnan_s(reg_cop1_simple[cffs]) || fpu_isnan_s(reg_cop1_simple[cfft]);
+   if (unordered && fpu_compare_invalid()) return;
+   if (unordered)
+     FCR31 |= 0x800000;
+   else FCR31 &= ~0x800000;
    interp_addr+=4;
 }
 
 static void C_SEQ_S()
 {
-   if (isnan(*reg_cop1_simple[cffs]) || isnan(*reg_cop1_simple[cfft]))
-     {
-	printf("Invalid operation exception in C opcode\n");
-	stop=1;
-#ifdef DEBUGON
-  _break();
-#endif     
-     }
+   int unordered = fpu_isnan_s(reg_cop1_simple[cffs]) || fpu_isnan_s(reg_cop1_simple[cfft]);
+   if (unordered && fpu_compare_invalid()) return;
    if (*reg_cop1_simple[cffs] == *reg_cop1_simple[cfft])
      FCR31 |= 0x800000;
    else FCR31 &= ~0x800000;
@@ -1620,15 +1690,9 @@ static void C_SEQ_S()
 
 static void C_NGL_S()
 {
-   if (isnan(*reg_cop1_simple[cffs]) || isnan(*reg_cop1_simple[cfft]))
-     {
-	printf("Invalid operation exception in C opcode\n");
-	stop=1;
-#ifdef DEBUGON
-  _break();
-#endif     
-     }
-   if (*reg_cop1_simple[cffs] == *reg_cop1_simple[cfft])
+   int unordered = fpu_isnan_s(reg_cop1_simple[cffs]) || fpu_isnan_s(reg_cop1_simple[cfft]);
+   if (unordered && fpu_compare_invalid()) return;
+   if (unordered || *reg_cop1_simple[cffs] == *reg_cop1_simple[cfft])
      FCR31 |= 0x800000;
    else FCR31 &= ~0x800000;
    interp_addr+=4;
@@ -1636,14 +1700,8 @@ static void C_NGL_S()
 
 static void C_LT_S()
 {
-   if (isnan(*reg_cop1_simple[cffs]) || isnan(*reg_cop1_simple[cfft]))
-     {
-	printf("Invalid operation exception in C opcode\n");
-	stop=1;
-#ifdef DEBUGON
-  _break();
-#endif     
-     }
+   int unordered = fpu_isnan_s(reg_cop1_simple[cffs]) || fpu_isnan_s(reg_cop1_simple[cfft]);
+   if (unordered && fpu_compare_invalid()) return;
    if (*reg_cop1_simple[cffs] < *reg_cop1_simple[cfft])
      FCR31 |= 0x800000;
    else FCR31 &= ~0x800000;
@@ -1652,15 +1710,9 @@ static void C_LT_S()
 
 static void C_NGE_S()
 {
-   if (isnan(*reg_cop1_simple[cffs]) || isnan(*reg_cop1_simple[cfft]))
-     {
-	printf("Invalid operation exception in C opcode\n");
-	stop=1;
-#ifdef DEBUGON
-  _break();
-#endif     
-     }
-   if (*reg_cop1_simple[cffs] < *reg_cop1_simple[cfft])
+   int unordered = fpu_isnan_s(reg_cop1_simple[cffs]) || fpu_isnan_s(reg_cop1_simple[cfft]);
+   if (unordered && fpu_compare_invalid()) return;
+   if (unordered || *reg_cop1_simple[cffs] < *reg_cop1_simple[cfft])
      FCR31 |= 0x800000;
    else FCR31 &= ~0x800000;
    interp_addr+=4;
@@ -1668,14 +1720,8 @@ static void C_NGE_S()
 
 static void C_LE_S()
 {
-   if (isnan(*reg_cop1_simple[cffs]) || isnan(*reg_cop1_simple[cfft]))
-     {
-	printf("Invalid operation exception in C opcode\n");
-	stop=1;
-#ifdef DEBUGON
-  _break();
-#endif     
-     }
+   int unordered = fpu_isnan_s(reg_cop1_simple[cffs]) || fpu_isnan_s(reg_cop1_simple[cfft]);
+   if (unordered && fpu_compare_invalid()) return;
    if (*reg_cop1_simple[cffs] <= *reg_cop1_simple[cfft])
      FCR31 |= 0x800000;
    else FCR31 &= ~0x800000;
@@ -1684,15 +1730,9 @@ static void C_LE_S()
 
 static void C_NGT_S()
 {
-   if (isnan(*reg_cop1_simple[cffs]) || isnan(*reg_cop1_simple[cfft]))
-     {
-	printf("Invalid operation exception in C opcode\n");
-	stop=1;
-#ifdef DEBUGON
-  _break();
-#endif     
-     }
-   if (*reg_cop1_simple[cffs] <= *reg_cop1_simple[cfft])
+   int unordered = fpu_isnan_s(reg_cop1_simple[cffs]) || fpu_isnan_s(reg_cop1_simple[cfft]);
+   if (unordered && fpu_compare_invalid()) return;
+   if (unordered || *reg_cop1_simple[cffs] <= *reg_cop1_simple[cfft])
      FCR31 |= 0x800000;
    else FCR31 &= ~0x800000;
    interp_addr+=4;
@@ -1781,57 +1821,49 @@ static void NEG_D()
 
 static void ROUND_L_D()
 {
-   set_round();
-   *((long long*)(reg_cop1_double[cffd])) = *reg_cop1_double[cffs];
+   *((long long*)(reg_cop1_double[cffd])) = fpu_to_l(*reg_cop1_double[cffs], FPU_RM_NEAREST);
    interp_addr+=4;
 }
 
 static void TRUNC_L_D()
 {
-   set_trunc();
-   *((long long*)(reg_cop1_double[cffd])) = *reg_cop1_double[cffs];
+   *((long long*)(reg_cop1_double[cffd])) = fpu_to_l(*reg_cop1_double[cffs], FPU_RM_ZERO);
    interp_addr+=4;
 }
 
 static void CEIL_L_D()
 {
-   set_ceil();
-   *((long long*)(reg_cop1_double[cffd])) = *reg_cop1_double[cffs];
+   *((long long*)(reg_cop1_double[cffd])) = fpu_to_l(*reg_cop1_double[cffs], FPU_RM_UP);
    interp_addr+=4;
 }
 
 static void FLOOR_L_D()
 {
-   set_floor();
-   *((long long*)(reg_cop1_double[cffd])) = *reg_cop1_double[cffs];
+   *((long long*)(reg_cop1_double[cffd])) = fpu_to_l(*reg_cop1_double[cffs], FPU_RM_DOWN);
    interp_addr+=4;
 }
 
 static void ROUND_W_D()
 {
-   set_round();
-   *((long*)reg_cop1_simple[cffd]) = *reg_cop1_double[cffs];
+   *((long*)reg_cop1_simple[cffd]) = fpu_to_w(*reg_cop1_double[cffs], FPU_RM_NEAREST);
    interp_addr+=4;
 }
 
 static void TRUNC_W_D()
 {
-   set_trunc();
-   *((long*)reg_cop1_simple[cffd]) = *reg_cop1_double[cffs];
+   *((long*)reg_cop1_simple[cffd]) = fpu_to_w(*reg_cop1_double[cffs], FPU_RM_ZERO);
    interp_addr+=4;
 }
 
 static void CEIL_W_D()
 {
-   set_ceil();
-   *((long*)reg_cop1_simple[cffd]) = *reg_cop1_double[cffs];
+   *((long*)reg_cop1_simple[cffd]) = fpu_to_w(*reg_cop1_double[cffs], FPU_RM_UP);
    interp_addr+=4;
 }
 
 static void FLOOR_W_D()
 {
-   set_floor();
-   *((long*)reg_cop1_simple[cffd]) = *reg_cop1_double[cffs];
+   *((long*)reg_cop1_simple[cffd]) = fpu_to_w(*reg_cop1_double[cffs], FPU_RM_DOWN);
    interp_addr+=4;
 }
 
@@ -1844,15 +1876,13 @@ static void CVT_S_D()
 
 static void CVT_W_D()
 {
-   set_rounding();
-   *((long*)reg_cop1_simple[cffd]) = *reg_cop1_double[cffs];
+   *((long*)reg_cop1_simple[cffd]) = fpu_to_w(*reg_cop1_double[cffs], (FCR31 & 3));
    interp_addr+=4;
 }
 
 static void CVT_L_D()
 {
-   set_rounding();
-   *((long long*)(reg_cop1_double[cffd])) = *reg_cop1_double[cffs];
+   *((long long*)(reg_cop1_double[cffd])) = fpu_to_l(*reg_cop1_double[cffs], (FCR31 & 3));
    interp_addr+=4;
 }
 
@@ -1864,7 +1894,7 @@ static void C_F_D()
 
 static void C_UN_D()
 {
-   if (isnan(*reg_cop1_double[cffs]) || isnan(*reg_cop1_double[cfft]))
+   if (fpu_isnan_d(reg_cop1_double[cffs]) || fpu_isnan_d(reg_cop1_double[cfft]))
      FCR31 |= 0x800000;
    else FCR31 &= ~0x800000;
    interp_addr+=4;
@@ -1872,7 +1902,7 @@ static void C_UN_D()
 
 static void C_EQ_D()
 {
-   if (!isnan(*reg_cop1_double[cffs]) && !isnan(*reg_cop1_double[cfft]) &&
+   if (!fpu_isnan_d(reg_cop1_double[cffs]) && !fpu_isnan_d(reg_cop1_double[cfft]) &&
        *reg_cop1_double[cffs] == *reg_cop1_double[cfft])
      FCR31 |= 0x800000;
    else FCR31 &= ~0x800000;
@@ -1881,7 +1911,7 @@ static void C_EQ_D()
 
 static void C_UEQ_D()
 {
-   if (isnan(*reg_cop1_double[cffs]) || isnan(*reg_cop1_double[cfft]) ||
+   if (fpu_isnan_d(reg_cop1_double[cffs]) || fpu_isnan_d(reg_cop1_double[cfft]) ||
        *reg_cop1_double[cffs] == *reg_cop1_double[cfft])
      FCR31 |= 0x800000;
    else FCR31 &= ~0x800000;
@@ -1890,7 +1920,7 @@ static void C_UEQ_D()
 
 static void C_OLT_D()
 {
-   if (!isnan(*reg_cop1_double[cffs]) && !isnan(*reg_cop1_double[cfft]) &&
+   if (!fpu_isnan_d(reg_cop1_double[cffs]) && !fpu_isnan_d(reg_cop1_double[cfft]) &&
        *reg_cop1_double[cffs] < *reg_cop1_double[cfft])
      FCR31 |= 0x800000;
    else FCR31 &= ~0x800000;
@@ -1899,7 +1929,7 @@ static void C_OLT_D()
 
 static void C_ULT_D()
 {
-   if (isnan(*reg_cop1_double[cffs]) || isnan(*reg_cop1_double[cfft]) ||
+   if (fpu_isnan_d(reg_cop1_double[cffs]) || fpu_isnan_d(reg_cop1_double[cfft]) ||
        *reg_cop1_double[cffs] < *reg_cop1_double[cfft])
      FCR31 |= 0x800000;
    else FCR31 &= ~0x800000;
@@ -1908,7 +1938,7 @@ static void C_ULT_D()
 
 static void C_OLE_D()
 {
-   if (!isnan(*reg_cop1_double[cffs]) && !isnan(*reg_cop1_double[cfft]) &&
+   if (!fpu_isnan_d(reg_cop1_double[cffs]) && !fpu_isnan_d(reg_cop1_double[cfft]) &&
        *reg_cop1_double[cffs] <= *reg_cop1_double[cfft])
      FCR31 |= 0x800000;
    else FCR31 &= ~0x800000;
@@ -1917,7 +1947,7 @@ static void C_OLE_D()
 
 static void C_ULE_D()
 {
-   if (isnan(*reg_cop1_double[cffs]) || isnan(*reg_cop1_double[cfft]) ||
+   if (fpu_isnan_d(reg_cop1_double[cffs]) || fpu_isnan_d(reg_cop1_double[cfft]) ||
        *reg_cop1_double[cffs] <= *reg_cop1_double[cfft])
      FCR31 |= 0x800000;
    else FCR31 &= ~0x800000;
@@ -1926,42 +1956,28 @@ static void C_ULE_D()
 
 static void C_SF_D()
 {
-   if (isnan(*reg_cop1_double[cffs]) || isnan(*reg_cop1_double[cfft]))
-     {
-	printf("Invalid operation exception in C opcode\n");
-	stop=1;
-#ifdef DEBUGON
-  _break();
-#endif     
-     }
-   FCR31 &= ~0x800000;
+   int unordered = fpu_isnan_d(reg_cop1_double[cffs]) || fpu_isnan_d(reg_cop1_double[cfft]);
+   if (unordered && fpu_compare_invalid()) return;
+   if (0)
+     FCR31 |= 0x800000;
+   else FCR31 &= ~0x800000;
    interp_addr+=4;
 }
 
 static void C_NGLE_D()
 {
-   if (isnan(*reg_cop1_double[cffs]) || isnan(*reg_cop1_double[cfft]))
-     {
-	printf("Invalid operation exception in C opcode\n");
-	stop=1;
-#ifdef DEBUGON
-  _break();
-#endif     
-     }
-   FCR31 &= ~0x800000;
+   int unordered = fpu_isnan_d(reg_cop1_double[cffs]) || fpu_isnan_d(reg_cop1_double[cfft]);
+   if (unordered && fpu_compare_invalid()) return;
+   if (unordered)
+     FCR31 |= 0x800000;
+   else FCR31 &= ~0x800000;
    interp_addr+=4;
 }
 
 static void C_SEQ_D()
 {
-   if (isnan(*reg_cop1_double[cffs]) || isnan(*reg_cop1_double[cfft]))
-     {
-	printf("Invalid operation exception in C opcode\n");
-	stop=1;
-#ifdef DEBUGON
-  _break();
-#endif     
-     }
+   int unordered = fpu_isnan_d(reg_cop1_double[cffs]) || fpu_isnan_d(reg_cop1_double[cfft]);
+   if (unordered && fpu_compare_invalid()) return;
    if (*reg_cop1_double[cffs] == *reg_cop1_double[cfft])
      FCR31 |= 0x800000;
    else FCR31 &= ~0x800000;
@@ -1970,15 +1986,9 @@ static void C_SEQ_D()
 
 static void C_NGL_D()
 {
-   if (isnan(*reg_cop1_double[cffs]) || isnan(*reg_cop1_double[cfft]))
-     {
-	printf("Invalid operation exception in C opcode\n");
-	stop=1;
-#ifdef DEBUGON
-  _break();
-#endif     
-     }
-   if (*reg_cop1_double[cffs] == *reg_cop1_double[cfft])
+   int unordered = fpu_isnan_d(reg_cop1_double[cffs]) || fpu_isnan_d(reg_cop1_double[cfft]);
+   if (unordered && fpu_compare_invalid()) return;
+   if (unordered || *reg_cop1_double[cffs] == *reg_cop1_double[cfft])
      FCR31 |= 0x800000;
    else FCR31 &= ~0x800000;
    interp_addr+=4;
@@ -1986,14 +1996,8 @@ static void C_NGL_D()
 
 static void C_LT_D()
 {
-   if (isnan(*reg_cop1_double[cffs]) || isnan(*reg_cop1_double[cfft]))
-     {
-	printf("Invalid operation exception in C opcode\n");
-	stop=1;
-#ifdef DEBUGON
-  _break();
-#endif     
-     }
+   int unordered = fpu_isnan_d(reg_cop1_double[cffs]) || fpu_isnan_d(reg_cop1_double[cfft]);
+   if (unordered && fpu_compare_invalid()) return;
    if (*reg_cop1_double[cffs] < *reg_cop1_double[cfft])
      FCR31 |= 0x800000;
    else FCR31 &= ~0x800000;
@@ -2002,15 +2006,9 @@ static void C_LT_D()
 
 static void C_NGE_D()
 {
-   if (isnan(*reg_cop1_double[cffs]) || isnan(*reg_cop1_double[cfft]))
-     {
-	printf("Invalid operation exception in C opcode\n");
-	stop=1;
-#ifdef DEBUGON
-  _break();
-#endif     
-     }
-   if (*reg_cop1_double[cffs] < *reg_cop1_double[cfft])
+   int unordered = fpu_isnan_d(reg_cop1_double[cffs]) || fpu_isnan_d(reg_cop1_double[cfft]);
+   if (unordered && fpu_compare_invalid()) return;
+   if (unordered || *reg_cop1_double[cffs] < *reg_cop1_double[cfft])
      FCR31 |= 0x800000;
    else FCR31 &= ~0x800000;
    interp_addr+=4;
@@ -2018,14 +2016,8 @@ static void C_NGE_D()
 
 static void C_LE_D()
 {
-   if (isnan(*reg_cop1_double[cffs]) || isnan(*reg_cop1_double[cfft]))
-     {
-	printf("Invalid operation exception in C opcode\n");
-	stop=1;
-#ifdef DEBUGON
-  _break();
-#endif     
-     }
+   int unordered = fpu_isnan_d(reg_cop1_double[cffs]) || fpu_isnan_d(reg_cop1_double[cfft]);
+   if (unordered && fpu_compare_invalid()) return;
    if (*reg_cop1_double[cffs] <= *reg_cop1_double[cfft])
      FCR31 |= 0x800000;
    else FCR31 &= ~0x800000;
@@ -2034,15 +2026,9 @@ static void C_LE_D()
 
 static void C_NGT_D()
 {
-   if (isnan(*reg_cop1_double[cffs]) || isnan(*reg_cop1_double[cfft]))
-     {
-	printf("Invalid operation exception in C opcode\n");
-	stop=1;
-#ifdef DEBUGON
-  _break();
-#endif     
-     }
-   if (*reg_cop1_double[cffs] <= *reg_cop1_double[cfft])
+   int unordered = fpu_isnan_d(reg_cop1_double[cffs]) || fpu_isnan_d(reg_cop1_double[cfft]);
+   if (unordered && fpu_compare_invalid()) return;
+   if (unordered || *reg_cop1_double[cffs] <= *reg_cop1_double[cfft])
      FCR31 |= 0x800000;
    else FCR31 &= ~0x800000;
    interp_addr+=4;
@@ -2896,6 +2882,7 @@ static void SWL()
       case 1:
 	address = (iimmediate + irs32) & 0xFFFFFFFC;
 	read_word_in_memory();
+	if (!address) return; // the read raised an exception
 	word = ((unsigned long)irt >> 8) | (word & 0xFF000000);
 	write_word_in_memory();
 	check_memory();
@@ -2903,6 +2890,7 @@ static void SWL()
       case 2:
 	address = (iimmediate + irs32) & 0xFFFFFFFC;
 	read_word_in_memory();
+	if (!address) return; // the read raised an exception
 	word = ((unsigned long)irt >> 16) | (word & 0xFFFF0000);
 	write_word_in_memory();
 	check_memory();
@@ -2939,6 +2927,7 @@ static void SDL()
       case 1:
 	address = (iimmediate + irs32) & 0xFFFFFFF8;
 	read_dword_in_memory();
+	if (!address) return; // the read raised an exception
 	dword = ((unsigned long long)irt >> 8)|(dword & 0xFF00000000000000LL);
 	write_dword_in_memory();
 	check_memory();
@@ -2946,6 +2935,7 @@ static void SDL()
       case 2:
 	address = (iimmediate + irs32) & 0xFFFFFFF8;
 	read_dword_in_memory();
+	if (!address) return; // the read raised an exception
 	dword = ((unsigned long long)irt >> 16)|(dword & 0xFFFF000000000000LL);
 	write_dword_in_memory();
 	check_memory();
@@ -2953,6 +2943,7 @@ static void SDL()
       case 3:
 	address = (iimmediate + irs32) & 0xFFFFFFF8;
 	read_dword_in_memory();
+	if (!address) return; // the read raised an exception
 	dword = ((unsigned long long)irt >> 24)|(dword & 0xFFFFFF0000000000LL);
 	write_dword_in_memory();
 	check_memory();
@@ -2960,6 +2951,7 @@ static void SDL()
       case 4:
 	address = (iimmediate + irs32) & 0xFFFFFFF8;
 	read_dword_in_memory();
+	if (!address) return; // the read raised an exception
 	dword = ((unsigned long long)irt >> 32)|(dword & 0xFFFFFFFF00000000LL);
 	write_dword_in_memory();
 	check_memory();
@@ -2967,6 +2959,7 @@ static void SDL()
       case 5:
 	address = (iimmediate + irs32) & 0xFFFFFFF8;
 	read_dword_in_memory();
+	if (!address) return; // the read raised an exception
 	dword = ((unsigned long long)irt >> 40)|(dword & 0xFFFFFFFFFF000000LL);
 	write_dword_in_memory();
 	check_memory();
@@ -2974,6 +2967,7 @@ static void SDL()
       case 6:
 	address = (iimmediate + irs32) & 0xFFFFFFF8;
 	read_dword_in_memory();
+	if (!address) return; // the read raised an exception
 	dword = ((unsigned long long)irt >> 48)|(dword & 0xFFFFFFFFFFFF0000LL);
 	write_dword_in_memory();
 	check_memory();
@@ -2981,6 +2975,7 @@ static void SDL()
       case 7:
 	address = (iimmediate + irs32) & 0xFFFFFFF8;
 	read_dword_in_memory();
+	if (!address) return; // the read raised an exception
 	dword = ((unsigned long long)irt >> 56)|(dword & 0xFFFFFFFFFFFFFF00LL);
 	write_dword_in_memory();
 	check_memory();
@@ -2996,6 +2991,7 @@ static void SDR()
       case 0:
 	address = iimmediate + irs32;
 	read_dword_in_memory();
+	if (!address) return; // the read raised an exception
 	dword = (irt << 56) | (dword & 0x00FFFFFFFFFFFFFFLL);
 	write_dword_in_memory();
 	check_memory();
@@ -3003,6 +2999,7 @@ static void SDR()
       case 1:
 	address = (iimmediate + irs32) & 0xFFFFFFF8;
 	read_dword_in_memory();
+	if (!address) return; // the read raised an exception
 	dword = (irt << 48) | (dword & 0x0000FFFFFFFFFFFFLL);
 	write_dword_in_memory();
 	check_memory();
@@ -3010,6 +3007,7 @@ static void SDR()
       case 2:
 	address = (iimmediate + irs32) & 0xFFFFFFF8;
 	read_dword_in_memory();
+	if (!address) return; // the read raised an exception
 	dword = (irt << 40) | (dword & 0x000000FFFFFFFFFFLL);
 	write_dword_in_memory();
 	check_memory();
@@ -3017,6 +3015,7 @@ static void SDR()
       case 3:
 	address = (iimmediate + irs32) & 0xFFFFFFF8;
 	read_dword_in_memory();
+	if (!address) return; // the read raised an exception
 	dword = (irt << 32) | (dword & 0x00000000FFFFFFFFLL);
 	write_dword_in_memory();
 	check_memory();
@@ -3024,6 +3023,7 @@ static void SDR()
       case 4:
 	address = (iimmediate + irs32) & 0xFFFFFFF8;
 	read_dword_in_memory();
+	if (!address) return; // the read raised an exception
 	dword = (irt << 24) | (dword & 0x0000000000FFFFFFLL);
 	write_dword_in_memory();
 	check_memory();
@@ -3031,6 +3031,7 @@ static void SDR()
       case 5:
 	address = (iimmediate + irs32) & 0xFFFFFFF8;
 	read_dword_in_memory();
+	if (!address) return; // the read raised an exception
 	dword = (irt << 16) | (dword & 0x000000000000FFFFLL);
 	write_dword_in_memory();
 	check_memory();
@@ -3038,6 +3039,7 @@ static void SDR()
       case 6:
 	address = (iimmediate + irs32) & 0xFFFFFFF8;
 	read_dword_in_memory();
+	if (!address) return; // the read raised an exception
 	dword = (irt << 8) | (dword & 0x00000000000000FFLL);
 	write_dword_in_memory();
 	check_memory();
@@ -3059,6 +3061,7 @@ static void SWR()
       case 0:
 	address = iimmediate + irs32;
 	read_word_in_memory();
+	if (!address) return; // the read raised an exception
 	word = ((unsigned long)irt << 24) | (word & 0x00FFFFFF);
 	write_word_in_memory();
 	check_memory();
@@ -3066,6 +3069,7 @@ static void SWR()
       case 1:
 	address = (iimmediate + irs32) & 0xFFFFFFFC;
 	read_word_in_memory();
+	if (!address) return; // the read raised an exception
 	word = ((unsigned long)irt << 16) | (word & 0x0000FFFF);
 	write_word_in_memory();
 	check_memory();
@@ -3073,6 +3077,7 @@ static void SWR()
       case 2:
 	address = (iimmediate + irs32) & 0xFFFFFFFC;
 	read_word_in_memory();
+	if (!address) return; // the read raised an exception
 	word = ((unsigned long)irt << 8) | (word & 0x000000FF);
 	write_word_in_memory();
 	check_memory();
@@ -3255,7 +3260,8 @@ void pure_interpreter()
 {
    //interp_addr = 0xa4000040;
    stop=0;
-   PC = malloc(sizeof(precomp_instr));
+   if (!PC) PC = malloc(sizeof(precomp_instr));
+   if (!PC) { stop=1; return; }
    last_addr = interp_addr;
    while (!stop)
      {
@@ -3281,7 +3287,8 @@ void pure_interpreter()
 void interprete_section(unsigned long addr)
 {
    interp_addr = addr;
-   PC = malloc(sizeof(precomp_instr));
+   if (!PC) PC = malloc(sizeof(precomp_instr));
+   if (!PC) { stop=1; return; }
    last_addr = interp_addr;
    while (!stop && (addr >> 12) == (interp_addr >> 12))
      {

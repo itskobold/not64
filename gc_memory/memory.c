@@ -31,6 +31,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #ifndef __WIN32__
 #include "../main/winlnxdefs.h"
 #else
@@ -613,13 +614,13 @@ int init_memory()
 	rwmem[0xa000+i] = rw_nothing;
      }
    
-   //init rom area
-   for (i=0; i<(rom_length >> 16); i++) 
+   //init rom area (a partial last 64 KB page is mapped too; reads past the end return 0)
+   for (i=0; i<((rom_length + 0xFFFF) >> 16) && i<0xfc0; i++) 
      {
 	rwmem[0x9000+i] = rw_rom0;
 	rwmem[0xb000+i] = rw_rom1;
      }
-   for (i=(rom_length >> 16); i<0xfc0; i++) 
+   for (; i<0xfc0; i++) 
      {
 	rwmem[0x9000+i] = rw_nothing;
 	rwmem[0xb000+i] = rw_nothing;
@@ -2188,7 +2189,7 @@ void write_ai()
    switch(*address_low)
      {
       case 0x4:
-	ai_register.ai_len = word;
+	ai_register.ai_len = word & AI_LEN_MASK;
 #ifndef VCR_SUPPORT
 	aiLenChanged();
 #else
@@ -2247,9 +2248,9 @@ void write_ai()
 	return;
 	break;
       case 0x10:
-	if (ai_register.ai_dacrate != word)
+	if (ai_register.ai_dacrate != (word & AI_DACRATE_MASK))
 	  {
-	     ai_register.ai_dacrate = word;
+	     ai_register.ai_dacrate = word & AI_DACRATE_MASK;
 	     switch(ROM_HEADER.Country_code&0xFF)
 	       {
 		case 0x44:
@@ -2298,7 +2299,7 @@ void write_aib()
 	temp = ai_register.ai_len;
 	*((unsigned char*)&temp
 	  + ((*address_low&3)^S8) ) = byte;
-	ai_register.ai_len = temp;
+	ai_register.ai_len = temp & AI_LEN_MASK;
 #ifndef VCR_SUPPORT
 	aiLenChanged();
 #else
@@ -2358,6 +2359,7 @@ void write_aib()
 	temp = ai_register.ai_dacrate;
 	*((unsigned char*)&temp
 	  + ((*address_low&3)^S8) ) = byte;
+	temp &= AI_DACRATE_MASK;
 	if (ai_register.ai_dacrate != temp)
 	  {
 	     ai_register.ai_dacrate = temp;
@@ -2408,7 +2410,7 @@ void write_aih()
 	temp = ai_register.ai_len;
 	*((unsigned short*)((unsigned char*)&temp
 			    + ((*address_low&3)^S16) )) = hword;
-	ai_register.ai_len = temp;
+	ai_register.ai_len = temp & AI_LEN_MASK;
 #ifndef VCR_SUPPORT
 	aiLenChanged();
 #else
@@ -2464,6 +2466,7 @@ void write_aih()
 	temp = ai_register.ai_dacrate;
 	*((unsigned short*)((unsigned char*)&temp
 			    + ((*address_low&3)^S16) )) = hword;
+	temp &= AI_DACRATE_MASK;
 	if (ai_register.ai_dacrate != temp)
 	  {
 	     ai_register.ai_dacrate = temp;
@@ -2510,7 +2513,7 @@ void write_aid()
      {
       case 0x0:
 	ai_register.ai_dram_addr = dword >> 32;
-	ai_register.ai_len = dword & 0xFFFFFFFF;
+	ai_register.ai_len = dword & AI_LEN_MASK;
 #ifndef VCR_SUPPORT
 	aiLenChanged();
 #else
@@ -2562,9 +2565,9 @@ void write_aid()
 	return;
 	break;
       case 0x10:
-	if (ai_register.ai_dacrate != dword >> 32)
+	if (ai_register.ai_dacrate != ((dword >> 32) & AI_DACRATE_MASK))
 	  {
-	     ai_register.ai_dacrate = dword >> 32;
+	     ai_register.ai_dacrate = (dword >> 32) & AI_DACRATE_MASK;
 	     switch(ROM_HEADER.Country_code&0xFF)
 	       {
 		case 0x44:
@@ -3067,6 +3070,13 @@ void write_flashram_commandd()
 
 static unsigned long last_write;
 static unsigned long rom_written;
+extern int rom_length;
+
+// Reads past the end of the ROM image return 0 instead of neighbouring memory
+static inline int rom_offset_ok(unsigned long offset, unsigned long size)
+{
+   return offset < rom_length && size <= rom_length - offset;
+}
 
 void read_rom()
 {
@@ -3075,23 +3085,34 @@ void read_rom()
 	word = last_write;
 	rom_written = 0;
      }
-   else
+   else if (rom_offset_ok(address & 0xFFFFFFF, 4))
      word = *(unsigned long *)ROMCache_pointer(address & 0xFFFFFFF);
+   else
+     word = 0;
 }
 
 void read_romb()
 {
-   byte = *(unsigned char *)ROMCache_pointer(address & 0xFFFFFFF);
+   if (rom_offset_ok(address & 0xFFFFFFF, 1))
+     byte = *(unsigned char *)ROMCache_pointer(address & 0xFFFFFFF);
+   else
+     byte = 0;
 }
 
 void read_romh()
 {
-   hword = *(unsigned short *)ROMCache_pointer(address & 0xFFFFFFF);
+   if (rom_offset_ok(address & 0xFFFFFFF, 2))
+     hword = *(unsigned short *)ROMCache_pointer(address & 0xFFFFFFF);
+   else
+     hword = 0;
 }
 
 void read_romd()
 {
-   dword = *(unsigned long long *)ROMCache_pointer(address & 0xFFFFFFF);
+   if (rom_offset_ok(address & 0xFFFFFFF, 8))
+     memcpy(&dword, ROMCache_pointer(address & 0xFFFFFFF), 8);
+   else
+     dword = 0;
 }
 
 void write_rom()
@@ -3263,7 +3284,11 @@ unsigned long *fast_mem_access(unsigned long address)
    if (address < TOPOFMEM)
      return (unsigned long*)(rdramb + address);
    else if (address >= 0x10000000)
-     return (unsigned long*)ROMCache_pointer(address - 0x10000000);
+     {
+	// Only the ROM image itself is executable cart space
+	if (address - 0x10000000 >= rom_length) return NULL;
+	return (unsigned long*)ROMCache_pointer(address - 0x10000000);
+     }
    else if ((address & 0xffffe000) == 0x04000000)
      return (unsigned long*)(SP_DMEMb + (address & 0x1ffc));
    else

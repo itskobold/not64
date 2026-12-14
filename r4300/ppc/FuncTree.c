@@ -45,10 +45,16 @@ PowerPC_func* find_func(PowerPC_func_node** root, unsigned int addr){
 }
 
 void insert_func(PowerPC_func_node** root, PowerPC_func* func){
+	// Allocate first: the allocation may evict functions and restructure
+	//   the tree, which would invalidate a node pointer found beforehand
+	PowerPC_func_node* new_node = MetaCache_Alloc(sizeof(PowerPC_func_node));
 	PowerPC_func_node** node = _find(root, func->start_addr);
-	if(*node) return; // Avoid a memory leak if this function exists
+	if(*node){ // Avoid a memory leak if this function exists
+		MetaCache_Free(new_node);
+		return;
+	}
 
-	*node = MetaCache_Alloc(sizeof(PowerPC_func_node));
+	*node = new_node;
 	(*node)->function = func;
 	(*node)->left = (*node)->right = NULL;
 }

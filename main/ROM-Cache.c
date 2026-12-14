@@ -59,7 +59,13 @@ static char *ROMCACHE_LO = &GC_ROM_CACHE[0];
 static u32   ROMSize;
 static int   ROMTooBig;
 static char* ROMBlocks[NUM_BLOCKS];
-static int   ROMBlocksLRU[NUM_BLOCKS];
+static u32   ROMBlocksLRU[NUM_BLOCKS]; // Time of last use of each block
+static u32   ROMBlocksClock;
+
+// Mark a block as most recently used
+static inline void touch_block(u32 block){
+	ROMBlocksLRU[block] = ++ROMBlocksClock;
+}
 static fileBrowser_file* ROMFile;
 static char readBefore = 0;
 
@@ -91,10 +97,12 @@ void ROMCache_deinit(){
 
 void* ROMCache_pointer(u32 rom_offset){
 	if(ROMTooBig){
-		u32 block = rom_offset >> BLOCK_SHIFT;
+		u32 block = (rom_offset >> BLOCK_SHIFT) & (NUM_BLOCKS-1);
 		u32 block_offset = rom_offset & BLOCK_MASK;
 		
 		ensure_block(block);
+		// Keep blocks that are being executed or read from being evicted first
+		touch_block(block);
 		
 		return ROMBlocks[block] + block_offset;
 	} else {
@@ -103,25 +111,34 @@ void* ROMCache_pointer(u32 rom_offset){
 }
 
 static void ROMCache_load_block(char* dst, u32 rom_offset){
-  showLoadIcon();
-  romFile_seekFile(ROMFile, rom_offset, FILE_BROWSER_SEEK_SET);
-	u32 bytes_read = romFile_readFile(ROMFile, dst, rom_offset + BLOCK_SIZE > ROMSize ? ROMSize-rom_offset:BLOCK_SIZE);
-	byte_swap(dst, bytes_read);
+	int bytes_read = 0;
+	if(rom_offset < ROMSize){
+		showLoadIcon();
+		romFile_seekFile(ROMFile, rom_offset, FILE_BROWSER_SEEK_SET);
+		bytes_read = romFile_readFile(ROMFile, dst, rom_offset + BLOCK_SIZE > ROMSize ? ROMSize-rom_offset:BLOCK_SIZE);
+		if(bytes_read < 0) bytes_read = 0;
+		byte_swap(dst, bytes_read);
+	}
+	// Past the end of the ROM (or on a failed read) the block reads as zeros
+	if(bytes_read < BLOCK_SIZE)
+		memset(dst + bytes_read, 0, BLOCK_SIZE - bytes_read);
 }
 
 static void ensure_block(u32 block){
 	if(!ROMBlocks[block]){
 		// The block we're trying to read isn't in the cache
 		// Find the Least Recently Used Block
-		int i, max_i = 0, max_lru = 0;
+		int i, lru_i = -1;
+		u32 lru_age = 0;
 		for(i=0; i<NUM_BLOCKS; ++i) {
-			if(ROMBlocks[i] && ROMBlocksLRU[i] > max_lru) {
-				max_i = i, max_lru = ROMBlocksLRU[i];
+			if(ROMBlocks[i] && ROMBlocksClock - ROMBlocksLRU[i] >= lru_age) {
+				lru_i = i, lru_age = ROMBlocksClock - ROMBlocksLRU[i];
 			}
 		}
-		ROMBlocks[block] = ROMBlocks[max_i]; // Take its place
+		ROMBlocks[block] = ROMBlocks[lru_i]; // Take its place
+		ROMBlocks[lru_i] = 0; // Evict the LRU block
 		ROMCache_load_block(ROMBlocks[block], block << BLOCK_SHIFT);
-		ROMBlocks[max_i] = 0; // Evict the LRU block
+		touch_block(block);
 	}
 }
 
@@ -132,7 +149,7 @@ void ROMCache_read(u8* dest, u32 offset, u32 length){
 		u32 length2 = length;
 		u32 offset2 = offset&BLOCK_MASK;
 		
-		while(length2){
+		while(length2 && block < NUM_BLOCKS){
 			ensure_block(block);
 			
 			// Set length to the length for this block
@@ -143,12 +160,7 @@ void ROMCache_read(u8* dest, u32 offset, u32 length){
   			length = length2;
 			}
 		
-			// Increment LRU's; set this one to 0
-			int i;
-			for(i=0; i<NUM_BLOCKS; ++i) {
-  			++ROMBlocksLRU[i];
-			}
-			ROMBlocksLRU[block] = 0;
+			touch_block(block);
 			
 			// Actually read for this block
 			memcpy(dest, ROMBlocks[block] + offset2, length);
@@ -168,7 +180,7 @@ void ROMCache_write(u8* src, u32 offset, u32 length){
 		u32 length2 = length;
 		u32 offset2 = offset&BLOCK_MASK;
 		
-		while(length2){
+		while(length2 && block < NUM_BLOCKS){
 			ensure_block(block);
 			
 			// Set length to the length for this block
@@ -179,12 +191,7 @@ void ROMCache_write(u8* src, u32 offset, u32 length){
   			length = length2;
 			}
 		
-			// Increment LRU's; set this one to 0
-			int i;
-			for(i=0; i<NUM_BLOCKS; ++i) {
-  			++ROMBlocksLRU[i];
-			}
-			ROMBlocksLRU[block] = 0;
+			touch_block(block);
 			
 			// Actually write for this block
 			memcpy(ROMBlocks[block] + offset2, src, length);
@@ -206,21 +213,28 @@ int ROMCache_load(fileBrowser_file* f){
 	sprintf(txt, "Loading ROM %s into MEM1",ROMTooBig ? "partially" : "fully");
 	PRINT(txt);
 
+	if(ROMSize > MAX_ROMSIZE){
+		SETLOADPROG( -1.0f );
+		return -1;
+	}
+
 	romFile_seekFile(ROMFile, 0, FILE_BROWSER_SEEK_SET);
 	
 	u32 offset = 0;
 	int bytes_read;
 	u32 sizeToLoad = MIN(ROMCACHE_SIZE, ROMSize);
 	while(offset < sizeToLoad){
-		bytes_read = romFile_readFile(ROMFile, ROMCACHE_LO + offset, offset + BLOCK_SIZE > ROMSize ? ROMSize-offset:BLOCK_SIZE);
+		// Never read past the end of the cache, even after a short read
+		u32 want = MIN(BLOCK_SIZE, sizeToLoad - offset);
+		bytes_read = romFile_readFile(ROMFile, ROMCACHE_LO + offset, want);
 		
-		if(bytes_read < 0){		// Read fail!
+		if(bytes_read <= 0){		// Read fail, or the file ended early!
 
 			SETLOADPROG( -1.0f );
 			return -1;
 		}
 		//initialize byteswapping if it isn't already
-		if(!readBefore)
+		if(!readBefore && offset + bytes_read >= 4)
 		{
  			if(init_byte_swap(*(unsigned int*)ROMCACHE_LO) == BYTE_SWAP_BAD) {
  			  romFile_deinit(ROMFile);
@@ -228,8 +242,8 @@ int ROMCache_load(fileBrowser_file* f){
 		  }
  			readBefore = 1;
 		}
-		//byteswap
-		byte_swap(ROMCACHE_LO + offset, bytes_read);
+		//byteswap (whole words only: a partial word is finished by the next read)
+		byte_swap(ROMCACHE_LO + (offset & ~3), bytes_read + (offset & 3));
 		
 		offset += bytes_read;
 		
@@ -242,12 +256,15 @@ int ROMCache_load(fileBrowser_file* f){
 	
 	if(ROMTooBig){ // Set block pointers if we need to
 		int i;
-		for(i=0; i<ROMCACHE_SIZE/BLOCK_SIZE; ++i)
-			ROMBlocks[i] = ROMCACHE_LO + i*BLOCK_SIZE;
-		for(; i<ROMSize/BLOCK_SIZE; ++i)
+		for(i=0; i<NUM_BLOCKS; ++i){
 			ROMBlocks[i] = 0;
-		for(i=0; i<ROMSize/BLOCK_SIZE; ++i)
-			ROMBlocksLRU[i] = i;
+			ROMBlocksLRU[i] = 0;
+		}
+		ROMBlocksClock = 0;
+		for(i=0; i<ROMCACHE_SIZE/BLOCK_SIZE; ++i){
+			ROMBlocks[i] = ROMCACHE_LO + i*BLOCK_SIZE;
+			touch_block(i);
+		}
 	}
 	
 	SETLOADPROG( -1.0f );

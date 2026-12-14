@@ -29,7 +29,11 @@
 #include <gccore.h>
 #include <unistd.h>
 #include <ogc/machine/processor.h>
+#include <ogc/lwp_watchdog.h>
 #include "gc_dvd.h"
+
+// A DI transfer that takes longer than this is abandoned
+#define DVD_TIMEOUT_MS 10000
 
 /* DVD Stuff */
 u32 dvd_hard_init = 0;
@@ -189,7 +193,19 @@ int DVD_LowRead64(void* dst, unsigned int len, uint64_t offset)
 	dvd[6] = len;
 	dvd[7] = 3; // enable reading!
 	DCInvalidateRange(dst, len);
-	while (dvd[7] & 1);
+	u64 start = gettime();
+	while (dvd[7] & 1)
+	{
+		if (ticks_to_millisecs(diff_ticks(start, gettime())) > DVD_TIMEOUT_MS)
+		{
+			// Stalled drive: request a break, so the DMA stops before the
+			// caller reuses dst, and report an error
+			dvd[0] |= 1;
+			start = gettime();
+			while ((dvd[7] & 1) && ticks_to_millisecs(diff_ticks(start, gettime())) < 100);
+			return 1;
+		}
+	}
 
 	if (dvd[0] & 0x4)
 		return 1;
@@ -293,18 +309,21 @@ int read_safe(void* dst, uint64_t offset, int len)
 {
 	int ol = len;
 	int ret = 0;	
+	// The drive reads from 4-byte (or, for DVD-R, sector) aligned offsets
+	uint64_t align = (read_cmd == DVDR) ? 2048 : 4;
   unsigned char* sector_buffer = (unsigned char*)memalign(32,32768);
-	while (len)
+	if (!sector_buffer)
+		return -1;
+	while (len > 0)
 	{
-		ret |= DVD_LowRead64(sector_buffer, 32768, offset);
-		uint32_t off = offset & 32767;
+		uint64_t base = offset & ~(align - 1);
+		uint32_t skip = (uint32_t)(offset - base);
+		ret |= DVD_LowRead64(sector_buffer, 32768, base);
 
-		int rl = 32768 - off;
+		int rl = 32768 - skip;
 		if (rl > len)
 			rl = len;
-		else 
-		  rl = 32768;
-		memcpy(dst, sector_buffer, rl);	
+		memcpy(dst, sector_buffer + skip, rl);	
 
 		offset += rl;
 		len -= rl;
@@ -320,9 +339,17 @@ int read_safe(void* dst, uint64_t offset, int len)
 	return ol;
 }
 
-int read_direntry(unsigned char* direntry)
+// Parse one ISO9660 directory record of at most avail bytes.
+// Returns its length, or 0 if it is not a valid record.
+static int read_direntry_bounded(unsigned char* direntry, int avail)
 {
-       int nrb = *direntry++;
+       int nrb = direntry[0];
+       // A record is at least 33 bytes plus its name, and must fit
+       if (nrb < 34 || nrb > avail)
+               return 0;
+       if (!DVDToc || files >= MAXIMUM_ENTRIES_PER_DIR)
+               return nrb;
+       direntry++;
        ++direntry;
 
        int sector;
@@ -348,6 +375,11 @@ int read_direntry(unsigned char* direntry)
        ++direntry; ++direntry; direntry += 4;
 
        int nl = *direntry++;
+       // The name must lie within the record, and fit in the TOC
+       // (leaving room for a trailing '/' and the terminator)
+       if (nl > nrb - 33)
+               nl = nrb - 33;
+       const int max_nl = (int)sizeof(DVDToc->file[files].name) - 2;
 
        char* name = DVDToc->file[files].name;
 
@@ -370,20 +402,22 @@ int read_direntry(unsigned char* direntry)
                if (is_unicode)
                {
                        int i;
-                       for (i = 0; i < (nl / 2); ++i)
+                       for (i = 0; i < (nl / 2) && i < max_nl; ++i)
                                name[i] = direntry[i * 2 + 1];
                        name[i] = 0;
                        nl = i;
                }
                else
                {
+                       if (nl > max_nl)
+                               nl = max_nl;
                        memcpy(name, direntry, nl);
                        name[nl] = 0;
                }
 
                if (!(flags & 2))
                {
-                       if (name[nl - 2] == ';')
+                       if (nl >= 2 && name[nl - 2] == ';')
                                name[nl - 2] = 0;
 
                        int i = nl;
@@ -408,24 +442,45 @@ int read_direntry(unsigned char* direntry)
        return nrb;
 }
 
+int read_direntry(unsigned char* direntry)
+{
+       // Root records come from a volume descriptor sector
+       return read_direntry_bounded(direntry, 255);
+}
+
 
 
 void read_directory(int sector, int len)
 {
   int ptr = 0;
   unsigned char *sector_buffer = (unsigned char*)memalign(32,2048);
-  read_sector(sector_buffer, sector);
   
   files = 0;
-  memset(DVDToc,0,sizeof(file_entries));
-  while (len > 0)
+  if (DVDToc)
+    memset(DVDToc,0,sizeof(file_entries));
+  if (!sector_buffer || !DVDToc)
   {
-    ptr += read_direntry(sector_buffer + ptr);
-    if (ptr >= 2048 || !sector_buffer[ptr])
+    free(sector_buffer);
+    return;
+  }
+  if (read_sector(sector_buffer, sector))
+  {
+    free(sector_buffer);
+    return;
+  }
+  while (len > 0 && files < MAXIMUM_ENTRIES_PER_DIR)
+  {
+    int nrb = sector_buffer[ptr] ? read_direntry_bounded(sector_buffer + ptr, 2048 - ptr) : 0;
+    ptr += nrb;
+    // Records never span sectors: move on at the end of the data or on a bad record
+    if (!nrb || ptr >= 2048 || !sector_buffer[ptr])
     {
       len -= 2048;
+      if (len <= 0)
+        break;
       sector++;
-      read_sector(sector_buffer, sector);
+      if (read_sector(sector_buffer, sector))
+        break;
       ptr = 0;
     }
   }

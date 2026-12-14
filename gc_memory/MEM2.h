@@ -91,9 +91,9 @@
 #define RECOMPMETA_LO   (BLOCKS_HI)
 #define RECOMPMETA_HI   (RECOMPMETA_LO + RECOMPMETA_SIZE)
 
-// Unclaimed MEM2
-#define UNCLAIMED_SIZE (MEM2_HI - BLOCKS_HI)
-#define UNCLAIMED_LO   (BLOCKS_HI)
+// Unclaimed MEM2: everything above the last fixed region
+#define UNCLAIMED_SIZE (MEM2_HI - RECOMPMETA_HI)
+#define UNCLAIMED_LO   (RECOMPMETA_HI)
 #define UNCLAIMED_HI   (MEM2_HI)
 
 #define MEM2_USED_SIZE (ROMCACHE_SIZE + TLBLUT_SIZE \
@@ -101,10 +101,17 @@
                         + FONT_SIZE + FLASHRAM_SIZE \
                         + SRAM_SIZE + MEMPACK_SIZE \
                         + BLOCKS_SIZE + RECOMPMETA_SIZE)
-#if MEM2_USED_SIZE > (0x933E0000-0x90000000)
+// The fixed regions are laid out back to back after the two XFBs (and their
+// 2 KB guards): the whole chain must end below MEM2_HI
+#if (2*KB + 2*XFB_SIZE + 2*KB + MEM2_USED_SIZE) > (0x933E0000-0x90000000)
 #error Too much MEM2 used!
 #endif
 
+// Large ROM cache windows, for consoles with more MEM2.
+// The ROMCACHE_128MB/256MB windows start in unclaimed MEM2 and run past
+// MEM2_HI: they are only usable up to the top of the MEM2 arena reported at
+// run time (see ROMCache_init), so they never cover IOS memory.
+// The other windows lie wholly above the 64 MB that IOS sees.
 #define ROMCACHE_128MB_SIZE (64*MB)
 #define ROMCACHE_128MB_LO   (UNCLAIMED_LO)
 #define ROMCACHE_128MB_HI   (ROMCACHE_128MB_LO + ROMCACHE_128MB_SIZE)
@@ -124,5 +131,10 @@
 #define ROMCACHE_64_256MB_SIZE (192*MB)
 #define ROMCACHE_64_256MB_LO   ((char*)0x94000000)
 #define ROMCACHE_64_256MB_HI   (ROMCACHE_64_256MB_LO + ROMCACHE_64_256MB_SIZE)
+
+#if (0x94000000 + 48*MB) > 0x98000000 || (0x98000000 + 128*MB) > 0xA0000000 \
+    || (0x94000000 + 192*MB) > 0xA0000000
+#error A large ROM cache window does not fit in MEM2
+#endif
 
 #endif

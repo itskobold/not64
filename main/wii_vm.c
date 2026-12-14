@@ -220,9 +220,51 @@ void __exception_sethandler(u32 nExcept, void (*pHndl)());
 extern void default_exceptionhandler();
 extern void dsi_exceptionhandler();
 
+// Undo a partial VM_Init
+static void vm_init_cleanup(void)
+{
+	if (pagefile_fd >= 0)
+	{
+		ISFS_Close(pagefile_fd);
+		pagefile_fd = -1;
+	}
+	if (vm_mutex != LWP_MUTEX_NULL)
+	{
+		LWP_MutexDestroy(vm_mutex);
+		vm_mutex = LWP_MUTEX_NULL;
+	}
+}
+
+// Page I/O with retries; returns nonzero on success
+#define VM_IO_RETRIES 3
+static int vm_page_write(u32 offset, void* src, u32 len)
+{
+	int tries;
+	for (tries = 0; tries < VM_IO_RETRIES; tries++)
+		if (ISFS_Seek(pagefile_fd, offset, SEEK_SET) == (s32)offset &&
+		    ISFS_Write(pagefile_fd, src, len) == (s32)len)
+			return 1;
+	return 0;
+}
+
+static int vm_page_read(u32 offset, void* dst, u32 len)
+{
+	int tries;
+	for (tries = 0; tries < VM_IO_RETRIES; tries++)
+		if (ISFS_Seek(pagefile_fd, offset, SEEK_SET) == (s32)offset &&
+		    ISFS_Read(pagefile_fd, dst, len) == (s32)len)
+			return 1;
+	return 0;
+}
+
+// Set when the pagefile could not be read or written: ROM data is lost
+int vm_io_error = 0;
+extern int stop;
+
 void* VM_Init(size_t VMSize, size_t MEMSize)
 {
 	u32 i;
+	s32 file_size;
 	u16 index, v_index;
 
 	if (vm_initialized)
@@ -268,6 +310,8 @@ void* VM_Init(size_t VMSize, size_t MEMSize)
 		pagefile_fd = ISFS_Open(VM_TMPFILENAME, ISFS_OPEN_RW);
 		if (pagefile_fd < 0)
 		{
+			pagefile_fd = -1;
+			vm_init_cleanup();
 			errno = ENOENT;
 			return NULL;
 		}
@@ -284,7 +328,14 @@ void* VM_Init(size_t VMSize, size_t MEMSize)
 	 * plus we need to be able to quickly seek to any page
 	 * within the file.
 	 */
-	i = ISFS_Seek(pagefile_fd, 0, SEEK_END);
+	file_size = ISFS_Seek(pagefile_fd, 0, SEEK_END);
+	if (file_size < 0)
+	{
+		vm_init_cleanup();
+		errno = EIO;
+		return NULL;
+	}
+	i = file_size;
 	while (i<VMSize)
 	{
 		u32 to_write = VMSize - i;
@@ -292,8 +343,9 @@ void* VM_Init(size_t VMSize, size_t MEMSize)
 			to_write = MEMSize;
 
 		LoadingBar_showBar((float)i/VMSize, "Growing NAND pagefile");
-		if (ISFS_Write(pagefile_fd, MEM_Base, to_write) != to_write)
+		if (ISFS_Write(pagefile_fd, MEM_Base, to_write) != (s32)to_write)
 		{
+			vm_init_cleanup();
 			errno = ENOSPC;
 			return NULL;
 		}
@@ -341,13 +393,14 @@ void* VM_Init(size_t VMSize, size_t MEMSize)
 	__exception_sethandler(EX_DSI, dsi_exceptionhandler);
 
 	vm_initialized = 1;
+	vm_io_error = 0;
 
 	return VM_Base;
 }
 
 void VM_Deinit(void)
 {
-	if (--vm_initialized)
+	if (!vm_initialized || --vm_initialized)
 		return;
 
 	// disable SR
@@ -361,7 +414,7 @@ void VM_Deinit(void)
 		vm_mutex = LWP_MUTEX_NULL;
 	}
 
-	if (pagefile_fd)
+	if (pagefile_fd >= 0)
 	{
 		ISFS_Close(pagefile_fd);
 		pagefile_fd = -1;
@@ -477,16 +530,25 @@ int vm_dsi_handler(u32 DSISR, u32 DAR)
 			pmap_head++;
 		}
 
-		ISFS_Seek(pagefile_fd, flush_v_index*PAGE_SIZE, SEEK_SET);
-		ISFS_Write(pagefile_fd, MEM_Base+phys_index, PAGE_SIZE*pages_to_flush);
+		if (!vm_page_write(flush_v_index*PAGE_SIZE, MEM_Base+phys_index, PAGE_SIZE*pages_to_flush))
+		{
+			// The pages are lost: stop emulation rather than run on bad data
+			vm_io_error = 1;
+			stop = 1;
+		}
 //		printf("VM page %d was purged (%d)\n", phys_map[phys_index].page_index, pages_to_flush);
 	}
 
 	// fetch virtual_index if it has been previously committed
 	if (virt_map[virt_index].committed)
 	{
-		ISFS_Seek(pagefile_fd, virt_index*PAGE_SIZE, SEEK_SET);
-		ISFS_Read(pagefile_fd, MEM_Base+phys_index, PAGE_SIZE);
+		if (!vm_page_read(virt_index*PAGE_SIZE, MEM_Base+phys_index, PAGE_SIZE))
+		{
+			// Don't map the previous page's data in its place
+			DCZeroRange(MEM_Base+phys_index, PAGE_SIZE);
+			vm_io_error = 1;
+			stop = 1;
+		}
 //		printf("VM page %d was fetched\n", virt_index);
 	}
 	else

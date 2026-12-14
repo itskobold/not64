@@ -9,6 +9,8 @@ extern "C" {
 
 void* VM_Init(size_t VMSize, size_t MEMSize);
 void VM_Deinit(void);
+// Nonzero once the NAND pagefile failed: emulation has been stopped
+extern int vm_io_error;
 
 // clears entire VM range to zero, unlocks any locked pages
 void VM_InvalidateAll(void);

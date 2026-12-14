@@ -346,7 +346,13 @@ int convert(void){
 	delaySlotNext = 0;
 
 	MIPS_instr mips = get_next_src();
-	int result = gen_ops[MIPS_GET_OPCODE(mips)](mips);
+	int result;
+	if(must_interpret(get_src_pc())){
+		// A previous attempt ran out of host registers here
+		genCallInterp(mips);
+		result = INTERPRETED;
+	} else
+		result = gen_ops[MIPS_GET_OPCODE(mips)](mips);
 
 	if(needFlush){
 		flushRegisters();
@@ -607,7 +613,9 @@ static int SLTIU(MIPS_instr mips){
 
 	int rs = mapRegister(_rs);
 	int rt = mapConstantNew(_rt, isRegisterConstant(_rs), 0);
-	setRegisterConstant(_rt, (unsigned long)getRegisterConstant(_rs) < immed ? 1 : 0);
+	// The immediate is sign-extended, then compared unsigned (as addic does)
+	setRegisterConstant(_rt, (unsigned long)getRegisterConstant(_rs) <
+	                         (unsigned long)(long)(short)immed ? 1 : 0);
 
 	GEN_NOT(ppc, R0, rs);
 	set_next_dst(ppc);
@@ -2846,6 +2854,42 @@ static int MULTU(MIPS_instr mips){
 #endif
 }
 
+// Constant-fold a divide with the VR4300 results for x/0 and INT_MIN/-1.
+//   Only called once both operands are known constants.
+static void fold_div(int _rs, int _rt, int is_unsigned){
+	long a = getRegisterConstant(_rs), b = getRegisterConstant(_rt), q, r;
+	if(b == 0){
+		q = is_unsigned ? -1 : (a < 0 ? 1 : -1);
+		r = a;
+	} else if(!is_unsigned && a == (long)0x80000000 && b == -1){
+		q = a;
+		r = 0;
+	} else if(is_unsigned){
+		q = (unsigned long)a / (unsigned long)b;
+		r = (unsigned long)a % (unsigned long)b;
+	} else {
+		q = a / b;
+		r = a % b;
+	}
+	setRegisterConstant(MIPS_REG_LO, q);
+	setRegisterConstant(MIPS_REG_HI, r);
+}
+
+// lo = rs < 0 ? 1 : -1; hi = rs  (signed divide by zero)
+static void genDivByZero(int lo, int hi, int rs){
+	PowerPC_instr ppc;
+	GEN_SRAWI(ppc, lo, rs, 31);       // lo = rs < 0 ? -1 : 0
+	set_next_dst(ppc);
+	GEN_RLWINM(ppc, lo, lo, 1, 0, 30); // lo = rs < 0 ? -2 : 0
+	set_next_dst(ppc);
+	GEN_ORI(ppc, lo, lo, 1);           // lo = rs < 0 ? -1 : 1
+	set_next_dst(ppc);
+	GEN_NEG(ppc, lo, lo);              // lo = rs < 0 ? 1 : -1
+	set_next_dst(ppc);
+	GEN_MR(ppc, hi, rs);
+	set_next_dst(ppc);
+}
+
 static int DIV(MIPS_instr mips){
 	PowerPC_instr ppc;
 #ifdef INTERPRET_DIV
@@ -2855,28 +2899,54 @@ static int DIV(MIPS_instr mips){
 	// This instruction computes the quotient and remainder
 	//   and stores the results in lo and hi respectively
 	int _rs = MIPS_GET_RS(mips), _rt = MIPS_GET_RT(mips);
+	int isConst = isRegisterConstant(_rs) && isRegisterConstant(_rt);
 
 	int rs = mapRegister(_rs);
 	int rt = mapRegister(_rt);
-	int lo = mapConstantNew(MIPS_REG_LO, isRegisterConstant(_rs) && isRegisterConstant(_rt), 1);
-	int hi = mapConstantNew(MIPS_REG_HI, isRegisterConstant(_rs) && isRegisterConstant(_rt), 1);
-	setRegisterConstant(MIPS_REG_LO, getRegisterConstant(_rs) / getRegisterConstant(_rt));
-	setRegisterConstant(MIPS_REG_HI, getRegisterConstant(_rs) % getRegisterConstant(_rt));
+	int lo = mapConstantNew(MIPS_REG_LO, isConst, 1);
+	int hi = mapConstantNew(MIPS_REG_HI, isConst, 1);
+	if(isConst) fold_div(_rs, _rt, 0);
 
-	// Don't divide if they're using r0
-	if(_rs && _rt){
+	if(!_rt){
+		// Divide by $zero
+		genDivByZero(lo, hi, rs);
+	} else if(!_rs){
+		// 0 / x = 0 remainder 0
+		GEN_LI(ppc, lo, 0);
+		set_next_dst(ppc);
+		GEN_LI(ppc, hi, 0);
+		set_next_dst(ppc);
+	} else {
+		// Gekko's divw is undefined for x/0 and INT_MIN/-1: handle them
+		GEN_CMPI(ppc, CR0, rt, 0);
+		set_next_dst(ppc);
+		GEN_BEQ(ppc, CR0, 10, 0, 0); // to the divide by zero case
+		set_next_dst(ppc);
+		GEN_CMPI(ppc, CR0, rt, -1);
+		set_next_dst(ppc);
+		GEN_BEQ(ppc, CR0, 5, 0, 0);  // to the divide by -1 case
+		set_next_dst(ppc);
 		// divw lo, rs, rt
 		GEN_DIVW(ppc, lo, rs, rt);
 		set_next_dst(ppc);
 		// This is how you perform a mod in PPC
-		// divw lo, rs, rt
-		// NOTE: We already did that
 		// mullw hi, lo, rt
 		GEN_MULLW(ppc, hi, lo, rt);
 		set_next_dst(ppc);
 		// subf hi, hi, rs
 		GEN_SUBF(ppc, hi, hi, rs);
 		set_next_dst(ppc);
+		GEN_B(ppc, 9, 0, 0);         // to the end
+		set_next_dst(ppc);
+		// rs / -1: lo = -rs (INT_MIN stays INT_MIN), hi = 0
+		GEN_NEG(ppc, lo, rs);
+		set_next_dst(ppc);
+		GEN_LI(ppc, hi, 0);
+		set_next_dst(ppc);
+		GEN_B(ppc, 6, 0, 0);         // to the end
+		set_next_dst(ppc);
+		// rs / 0
+		genDivByZero(lo, hi, rs);
 	}
 
 	return CONVERT_SUCCESS;
@@ -2892,27 +2962,47 @@ static int DIVU(MIPS_instr mips){
 	// This instruction computes the quotient and remainder
 	//   and stores the results in lo and hi respectively
 	int _rs = MIPS_GET_RS(mips), _rt = MIPS_GET_RT(mips);
+	int isConst = isRegisterConstant(_rs) && isRegisterConstant(_rt);
 
 	int rs = mapRegister(_rs);
 	int rt = mapRegister(_rt);
-	int lo = mapConstantNew(MIPS_REG_LO, isRegisterConstant(_rs) && isRegisterConstant(_rt), 1);
-	int hi = mapConstantNew(MIPS_REG_HI, isRegisterConstant(_rs) && isRegisterConstant(_rt), 1);
-	setRegisterConstant(MIPS_REG_LO, (unsigned long)getRegisterConstant(_rs) / getRegisterConstant(_rt));
-	setRegisterConstant(MIPS_REG_HI, (unsigned long)getRegisterConstant(_rs) % getRegisterConstant(_rt));
+	int lo = mapConstantNew(MIPS_REG_LO, isConst, 1);
+	int hi = mapConstantNew(MIPS_REG_HI, isConst, 1);
+	if(isConst) fold_div(_rs, _rt, 1);
 
-	// Don't divide if they're using r0
-	if(_rs && _rt){
+	if(!_rt){
+		// Divide by $zero: lo = all ones, hi = rs
+		GEN_LI(ppc, lo, -1);
+		set_next_dst(ppc);
+		GEN_MR(ppc, hi, rs);
+		set_next_dst(ppc);
+	} else if(!_rs){
+		// 0 / x = 0 remainder 0
+		GEN_LI(ppc, lo, 0);
+		set_next_dst(ppc);
+		GEN_LI(ppc, hi, 0);
+		set_next_dst(ppc);
+	} else {
+		// Gekko's divwu is undefined for x/0: handle it
+		GEN_CMPI(ppc, CR0, rt, 0);
+		set_next_dst(ppc);
+		GEN_BEQ(ppc, CR0, 5, 0, 0); // to the divide by zero case
+		set_next_dst(ppc);
 		// divwu lo, rs, rt
 		GEN_DIVWU(ppc, lo, rs, rt);
 		set_next_dst(ppc);
-		// This is how you perform a mod in PPC
-		// divw lo, rs, rt
-		// NOTE: We already did that
 		// mullw hi, lo, rt
 		GEN_MULLW(ppc, hi, lo, rt);
 		set_next_dst(ppc);
 		// subf hi, hi, rs
 		GEN_SUBF(ppc, hi, hi, rs);
+		set_next_dst(ppc);
+		GEN_B(ppc, 3, 0, 0);        // to the end
+		set_next_dst(ppc);
+		// rs / 0: lo = all ones, hi = rs
+		GEN_LI(ppc, lo, -1);
+		set_next_dst(ppc);
+		GEN_MR(ppc, hi, rs);
 		set_next_dst(ppc);
 	}
 
@@ -3608,6 +3698,7 @@ static int SLTU(MIPS_instr mips){
 #endif
 }
 
+// TGE, TGEU, TLT, TLTU, TEQ, TNE are all handled by the interpreter
 static int TEQ(MIPS_instr mips){
 	PowerPC_instr ppc;
 #ifdef INTERPRET_TRAPS
@@ -3626,7 +3717,7 @@ static int (*gen_special[64])(MIPS_instr) =
    MULT, MULTU, DIV , DIVU, DMULT  , DMULTU, DDIV  , DDIVU ,
    ADD , ADDU , SUB , SUBU, AND    , OR    , XOR   , NOR   ,
    NI  , NI   , SLT , SLTU, DADD   , DADDU , DSUB  , DSUBU ,
-   NI  , NI   , NI  , NI  , TEQ    , NI    , NI    , NI    ,
+   TEQ , TEQ  , TEQ , TEQ , TEQ    , NI    , TEQ   , NI    ,
    DSLL, NI   , DSRL, DSRA, DSLL32 , NI    , DSRL32, DSRA32
 };
 
@@ -3645,6 +3736,12 @@ static int REGIMM(MIPS_instr mips){
 	int cond   = which & 1; // t = GE, f = LT
 	int likely = which & 2;
 	int link   = which & 16;
+
+	// TGEI, TGEIU, TLTI, TLTIU, TEQI, TNEI are traps, not branches
+	if((which & 0x18) == 0x08){
+		genCallInterp(mips);
+		return INTERPRETED;
+	}
 
 	if(MIPS_GET_SIMMED(mips) == -1 || CANT_COMPILE_DELAY()){
 		// REGIMM_IDLE || virtual delay
@@ -3782,8 +3879,8 @@ static int MTC0(MIPS_instr mips){
 	switch(rd){
 	case 0: // Index
 		rrt = mapRegister(rt);
-		// r0 = rt & 0x8000003F
-		GEN_RLWINM(ppc, R0, rrt, 0, 26, 0);
+		// r0 = rt & 0x8000001F (only 32 TLB entries)
+		GEN_RLWINM(ppc, R0, rrt, 0, 27, 0);
 		set_next_dst(ppc);
 		// reg_cop0[rd] = r0
 		GEN_STW(ppc, R0, SDAREL(reg_cop0) + rd*4, R13);
@@ -3826,11 +3923,14 @@ static int MTC0(MIPS_instr mips){
 	
 	case 6: // Wired
 		rrt = mapRegister(rt);
+		// r0 = rt & 0x3F
+		GEN_RLWINM(ppc, R0, rrt, 0, 26, 31);
+		set_next_dst(ppc);
+		// reg_cop0[rd] = r0
+		GEN_STW(ppc, R0, SDAREL(reg_cop0) + rd*4, R13);
+		set_next_dst(ppc);
 		// r0 = 31
 		GEN_LI(ppc, R0, 31);
-		set_next_dst(ppc);
-		// reg_cop0[rd] = rt
-		GEN_STW(ppc, rrt, SDAREL(reg_cop0) + rd*4, R13);
 		set_next_dst(ppc);
 		// reg_cop0[1] = r0
 		GEN_STW(ppc, R0, SDAREL(Random), R13);
@@ -3847,7 +3947,6 @@ static int MTC0(MIPS_instr mips){
 		set_next_dst(ppc);
 		return CONVERT_SUCCESS;
 	
-	case 13: // Cause
 	case 14: // EPC
 	case 16: // Config
 	case 18: // WatchLo
@@ -3885,6 +3984,7 @@ static int MTC0(MIPS_instr mips){
 	case 9: // Count
 	case 11: // Compare
 	case 12: // Status
+	case 13: // Cause: only IP0/IP1 are writable, and may raise an interrupt
 	default:
 		genCallInterp(mips);
 		return INTERPRETED;
@@ -5484,8 +5584,11 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 	int i;
 
 	if(_rs >= MIPS_REG_K0){
-		isUncached = 0;
+		// Stack stores never modify code
+		if(_rs == MIPS_REG_SP) isUncached = 0;
 		if(!isConstant){
+			// The register's value at compile time is only a hint of
+			//   which path to favour: it may hold anything at run time
 			isConstant = 2;
 			constant = reg[_rs] + immed;
 		}
@@ -5494,19 +5597,19 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 #ifdef FASTMEM
 	if(isConstant){
 	#ifdef USE_EXPANSION
-		if(constant >= 0x80000000 && constant < 0x80800000){
-			isVirtual = 0;
-			isUncached = 0;
-		} else if(constant >= 0xA0000000 && constant < 0xA0800000)
-			isVirtual = 0;
+		int inKSEG0 = constant >= 0x80000000 && constant < 0x80800000;
+		int inKSEG1 = constant >= 0xA0000000 && constant < 0xA0800000;
 	#else
-		if(constant >= 0x80000000 && constant < 0x80400000){
-			isVirtual = 0;
-			isUncached = 0;
-		} else if(constant >= 0xA0000000 && constant < 0xA0400000)
-			isVirtual = 0;
+		int inKSEG0 = constant >= 0x80000000 && constant < 0x80400000;
+		int inKSEG1 = constant >= 0xA0000000 && constant < 0xA0400000;
 	#endif
-		else if(isConstant == 1)
+		if(inKSEG0 || inKSEG1){
+			// Only drop the runtime range check for true constants
+			if(isConstant == 1){
+				isVirtual = 0;
+				if(inKSEG0) isUncached = 0;
+			}
+		} else if(isConstant == 1)
 			isPhysical = 0;
 	}
 #endif
@@ -7001,7 +7104,8 @@ static int mips_is_jump(MIPS_instr instr){
                 opcode == MIPS_OPCODE_BNEL  ||
                 opcode == MIPS_OPCODE_BLEZL ||
                 opcode == MIPS_OPCODE_BGTZL ||
-                opcode == MIPS_OPCODE_B     ||
+                (opcode == MIPS_OPCODE_B    &&
+                 (MIPS_GET_RT(instr) & 0x18) != 0x08) || // not a trap
                 (opcode == MIPS_OPCODE_R    &&
                  (func  == MIPS_FUNC_JR     ||
                   func  == MIPS_FUNC_JALR)) ||

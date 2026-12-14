@@ -59,9 +59,15 @@ extern unsigned long PIF_RAM[0x40/4];
 extern unsigned char *const PIF_RAMb;
 #ifdef USE_EXPANSION
 	extern unsigned long rdram[0x800000/4];
+	#define RDRAM_SIZE 0x800000
 #else
 	extern unsigned long rdram[0x400000/4];
+	#define RDRAM_SIZE 0x400000
 #endif
+#define RDRAM_MASK (RDRAM_SIZE - 1)
+// Only these AI register bits exist in hardware
+#define AI_LEN_MASK     0x3FFF8
+#define AI_DACRATE_MASK 0x3FFF
 extern unsigned char *const rdramb;
 extern unsigned long address, word;
 extern unsigned char byte;

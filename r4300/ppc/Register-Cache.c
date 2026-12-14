@@ -26,6 +26,8 @@
 #include "Wrappers.h"
 #include <string.h>
 
+void regcache_exhausted(void); // Recompile.c
+
 // -- GPR mappings --
 static struct {
 	// Holds the value of the physical reg or -1 (hi, lo)
@@ -92,6 +94,14 @@ static RegMapping flushLRURegister(void){
 		if(regMap[i].map.lo >= 0 && regMap[i].lru < lru_v){
 			lru_i = i; lru_v = regMap[i].lru;
 		}
+	}
+	if(!lru_i){
+		// Every host register is held as a temp: nothing can be freed.
+		//   Never hand out -1 (it would encode as r31, DYNAREG_ZERO);
+		//   the code being generated is discarded and recompiled.
+		RegMapping none = { -1, R3 };
+		regcache_exhausted();
+		return none;
 	}
 	RegMapping map = regMap[lru_i].map;
 	// Flush the register if its dirty

@@ -60,13 +60,17 @@ static DISC_INTERFACE* ideexic = &__io_ata1;
 #define GCLOADER 4
 #define FRONTSD  3
 #define USB      3
-static lwp_t removalThread = LWP_THREAD_NULL;
-static int rThreadRun = 0;
+static lwp_t removalThread __attribute__((unused)) = LWP_THREAD_NULL; // Only with DEVICE_REMOVAL_THREAD
+// Shared between the removal thread and its callers (one core, so volatile
+// is enough to keep each side reading the other's writes)
+static volatile int rThreadRun = 0;     // requested: may the thread probe?
+static volatile int rThreadPaused = 1;  // acknowledged by the thread
+static sem_t rThreadSem = LWP_SEM_NULL;
 static int rThreadCreated = 0;
-static char sdMounted  = 0;
-static char sdNeedsUnmount  = 0;
-static char fatMounted = 0;
-static char fatNeedsUnmount = 0;
+static volatile char sdMounted  = 0;
+static volatile char sdNeedsUnmount  = 0;
+static volatile char fatMounted = 0;
+static volatile char fatNeedsUnmount = 0;
 
 fileBrowser_file topLevel_libfat_Auto =
 	{ "\0",
@@ -114,7 +118,8 @@ void continueRemovalThread()
   if(rThreadRun)
     return;
   rThreadRun = 1;
-  LWP_ResumeThread(removalThread);
+  if(rThreadSem != LWP_SEM_NULL)
+    LWP_SemPost(rThreadSem);
 #endif
 }
 
@@ -125,19 +130,32 @@ void pauseRemovalThread()
     return;
   rThreadRun = 0;
 
-  // wait for thread to finish
-  while(!LWP_ThreadIsSuspended(removalThread)) usleep(THREAD_SLEEP);
+  // wait until the thread is between probes
+  while(!rThreadPaused) usleep(THREAD_SLEEP);
 #endif
 }
 
 static int devsleep = 1*1000*1000;
 
+// Called by the removal thread between probes: blocks while paused.
+// It clears rThreadPaused before checking rThreadRun, so a caller that
+// pauses at the same time either stops it here or waits for its probe.
+static void removalCheckPause(void)
+{
+  for(;;) {
+    rThreadPaused = 0;
+    if(rThreadRun)
+      return;
+    rThreadPaused = 1;
+    LWP_SemWait(rThreadSem);
+  }
+}
+
 static void *removalCallback (void *arg)
 {
   while(devsleep > 0)
   {
-    if(!rThreadRun)
-      LWP_SuspendThread(removalThread);
+      removalCheckPause();
       usleep(THREAD_SLEEP);
       devsleep -= THREAD_SLEEP;
   }
@@ -160,8 +178,7 @@ static void *removalCallback (void *arg)
     devsleep = 1000*1000; // 1 sec
     while(devsleep > 0)
     {
-      if(!rThreadRun)
-        LWP_SuspendThread(removalThread);
+      removalCheckPause();
       usleep(THREAD_SLEEP);
       devsleep -= THREAD_SLEEP;
     }
@@ -172,6 +189,8 @@ static void *removalCallback (void *arg)
 void InitRemovalThread()
 {
 #ifdef DEVICE_REMOVAL_THREAD 
+  if(LWP_SemInit(&rThreadSem, 0, 1) != 0)
+    return;
   LWP_CreateThread (&removalThread, removalCallback, NULL, NULL, 0, LWP_PRIO_NORMAL);
   rThreadCreated = 1;
 #endif
@@ -183,22 +202,38 @@ int fileBrowser_libfat_readDir(fileBrowser_file* file, fileBrowser_file** dir){
   pauseRemovalThread();
 	
 	DIR* dp = opendir( file->name );
-	if(!dp) return FILE_BROWSER_ERROR;
+	if(!dp) {
+		continueRemovalThread();
+		return FILE_BROWSER_ERROR;
+	}
 	struct dirent* ent;
 	struct stat fstat;
 	
 	// Set everything up to read
-	int num_entries = 2, i = 0;
+	int num_entries = 16, i = 0;
 	*dir = malloc( num_entries * sizeof(fileBrowser_file) );
+	if(!*dir) {
+		closedir(dp);
+		continueRemovalThread();
+		return FILE_BROWSER_ERROR;
+	}
 	// Read each entry of the directory
 	while( (ent = readdir(dp)) ){
 		// Make sure we have room for this one
 		if(i == num_entries){
-			++num_entries;
-			*dir = realloc( *dir, num_entries * sizeof(fileBrowser_file) ); 
+			fileBrowser_file* grown = realloc( *dir, 2 * num_entries * sizeof(fileBrowser_file) );
+			if(!grown)
+				break; // List what fits
+			*dir = grown;
+			num_entries *= 2;
 		}
-		sprintf((*dir)[i].name, "%s/%s", file->name, ent->d_name);
-		stat((*dir)[i].name, &fstat);
+		// Skip entries whose full path does not fit
+		int len = snprintf((*dir)[i].name, FILE_BROWSER_MAX_PATH_LEN, "%s/%s", file->name, ent->d_name);
+		if(len < 0 || len >= FILE_BROWSER_MAX_PATH_LEN)
+			continue;
+		if(stat((*dir)[i].name, &fstat) != 0)
+			continue;
+		(*dir)[i].discoffset = 0;
 		(*dir)[i].offset = 0;
 		(*dir)[i].size   = fstat.st_size;
 		(*dir)[i].attr   = S_ISDIR(fstat.st_mode) ? FILE_BROWSER_ATTR_DIR : 0;
@@ -222,9 +257,16 @@ int fileBrowser_libfat_seekFile(fileBrowser_file* file, unsigned int where, unsi
 int fileBrowser_libfat_readFile(fileBrowser_file* file, void* buffer, unsigned int length){
   pauseRemovalThread();
 	FILE* f = fopen( file->name, "rb" );
-	if(!f) return FILE_BROWSER_ERROR;
+	if(!f) {
+		continueRemovalThread();
+		return FILE_BROWSER_ERROR;
+	}
 	
-	fseek(f, file->offset, SEEK_SET);
+	if(fseek(f, file->offset, SEEK_SET) != 0) {
+		fclose(f);
+		continueRemovalThread();
+		return FILE_BROWSER_ERROR;
+	}
 	int bytes_read = fread(buffer, 1, length, f);
 	if(bytes_read > 0) file->offset += bytes_read;
 	
@@ -235,10 +277,23 @@ int fileBrowser_libfat_readFile(fileBrowser_file* file, void* buffer, unsigned i
 
 int fileBrowser_libfat_writeFile(fileBrowser_file* file, void* buffer, unsigned int length){
   pauseRemovalThread();
-	FILE* f = fopen( file->name, "wb" );
-	if(!f) return FILE_BROWSER_ERROR;
+	// Writing at an offset must keep what is before it: only start a new
+	// file for writes from the beginning (or when there is none yet)
+	FILE* f = NULL;
+	if(file->offset)
+		f = fopen( file->name, "r+b" );
+	if(!f)
+		f = fopen( file->name, "wb" );
+	if(!f) {
+		continueRemovalThread();
+		return FILE_BROWSER_ERROR;
+	}
 	
-	fseek(f, file->offset, SEEK_SET);
+	if(fseek(f, file->offset, SEEK_SET) != 0) {
+		fclose(f);
+		continueRemovalThread();
+		return FILE_BROWSER_ERROR;
+	}
 	int bytes_read = fwrite(buffer, 1, length, f);
 	if(bytes_read > 0) file->offset += bytes_read;
 	
@@ -374,32 +429,46 @@ int fileBrowser_libfat_deinit(fileBrowser_file* f){
 
 /* Special for ROM loading only */
 static FILE* fd;
+static char fd_path[FILE_BROWSER_MAX_PATH_LEN]; // which file fd is
 
 int fileBrowser_libfatROM_deinit(fileBrowser_file* f){
   pauseRemovalThread();
 	if(fd)
 		fclose(fd);
 	fd = NULL;
+	fd_path[0] = 0;
 	continueRemovalThread();
 	
 	return 0;
 }
 	
 int fileBrowser_libfatROM_readFile(fileBrowser_file* file, void* buffer, unsigned int length){
-  if(stop)     //do this only in the menu
-    pauseRemovalThread();
+  pauseRemovalThread();
+	// Reopen if a different ROM is asked for
+	if(fd && strncmp(fd_path, file->name, sizeof(fd_path))) {
+		fclose(fd);
+		fd = NULL;
+		fd_path[0] = 0;
+	}
 	if(!fd) {
 		fd = fopen(file->name, "rb");
-		if(!fd) return FILE_BROWSER_ERROR;
+		if(!fd) {
+			continueRemovalThread();
+			return FILE_BROWSER_ERROR;
+		}
 		setvbuf(fd, NULL, _IOFBF, 32*1024);
+		strncpy(fd_path, file->name, sizeof(fd_path) - 1);
+		fd_path[sizeof(fd_path) - 1] = 0;
 	}
 	
-	fseek(fd, file->offset, SEEK_SET);
+	if(fseek(fd, file->offset, SEEK_SET) != 0) {
+		continueRemovalThread();
+		return FILE_BROWSER_ERROR;
+	}
 	int bytes_read = fread(buffer, 1, length, fd);
 	if(bytes_read > 0) file->offset += bytes_read;
   
-	if(stop)
-	  continueRemovalThread();
+	continueRemovalThread();
 	return bytes_read;
 }
 

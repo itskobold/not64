@@ -123,6 +123,17 @@ void dynarec(unsigned int address){
 			/*sprintf(txtbuffer, "code at %08x is not compiled\n", address);
 			DEBUG_print(txtbuffer, DBG_USBGECKO);*/
 			dst_block->mips_code = fast_mem_access(paddr & ~0xFFF);
+			if(!dst_block->mips_code){
+				// Fetch from unmapped memory: take an Instruction Bus Error
+				end_section(TRAMP_SECTION);
+				link_branch = NULL;
+				delay_slot = 0;
+				interp_addr = address;
+				Cause = 6 << 2;
+				exception_general();
+				address = interp_addr;
+				continue;
+			}
 			start_section(COMPILER_SECTION);
 			func = recompile_block(dst_block, address);
 			end_section(COMPILER_SECTION);
@@ -204,12 +215,31 @@ unsigned int dyna_check_cop1_unusable(unsigned int pc, int isDelaySlot){
 	return interp_addr;
 }
 
-void invalidate_func(unsigned int addr){
+static void invalidate_one(unsigned int addr){
 	if(!invalid_code_get(addr>>12)){
 		PowerPC_block* block = blocks_get(addr>>12);
+		if(!block) return;
 		PowerPC_func* func = find_func(&block->funcs, addr);
 		if(func)
 			RecompCache_Free(func->start_addr);
+	}
+}
+
+// Free any recompiled code at addr, under both its KSEG0 and KSEG1 aliases
+void invalidate_func(unsigned int addr){
+	invalidate_one(addr);
+	if(addr >= 0x80000000 && addr < 0xC0000000)
+		invalidate_one(addr ^ 0x20000000);
+}
+
+// A store of size bytes to vaddr landed at paddr (the TLB-translated address,
+//   or vaddr itself when unmapped): free code under every alias it covers
+static void invalidate_store(unsigned int vaddr, unsigned int paddr, int size){
+	invalidate_func(vaddr);
+	if(size > 4) invalidate_func(vaddr + 4);
+	if(paddr != vaddr){
+		invalidate_func(paddr);
+		if(size > 4) invalidate_func(paddr + 4);
 	}
 }
 
@@ -373,8 +403,9 @@ unsigned int dyna_mem(unsigned int addr, unsigned int value, int count,
 				address = addr + i*4;
 				word = reg[value + i];
 				write_word_in_memory();
+				if(!address) break; // The store raised an exception
+				invalidate_store(addr + i*4, address, 4);
 			}
-			invalidate_func(addr);
 			break;
 		case MEM_SH:
 			addr &= ~1;
@@ -382,16 +413,18 @@ unsigned int dyna_mem(unsigned int addr, unsigned int value, int count,
 				address = addr + i*2;
 				hword = reg[value + i];
 				write_hword_in_memory();
+				if(!address) break; // The store raised an exception
+				invalidate_store(addr + i*2, address, 2);
 			}
-			invalidate_func(addr);
 			break;
 		case MEM_SB:
 			for(i = 0; i < count; i++){
 				address = addr + i;
 				byte = reg[value + i];
 				write_byte_in_memory();
+				if(!address) break; // The store raised an exception
+				invalidate_store(addr + i, address, 1);
 			}
-			invalidate_func(addr);
 			break;
 		case MEM_SD:
 			addr &= ~7;
@@ -400,8 +433,9 @@ unsigned int dyna_mem(unsigned int addr, unsigned int value, int count,
 				address = addr + i*8;
 				dword = reg[value + i];
 				write_dword_in_memory();
+				if(!address) break; // The store raised an exception
+				invalidate_store(addr + i*8, address, 8);
 			}
-			invalidate_func(addr);
 			break;
 		case MEM_SWC1:
 			addr &= ~3;
@@ -409,8 +443,9 @@ unsigned int dyna_mem(unsigned int addr, unsigned int value, int count,
 				address = addr + i*4;
 				word = *((long*)reg_cop1_simple[value + i*2]);
 				write_word_in_memory();
+				if(!address) break; // The store raised an exception
+				invalidate_store(addr + i*4, address, 4);
 			}
-			invalidate_func(addr);
 			break;
 		case MEM_SDC1:
 			addr &= ~7;
@@ -418,15 +453,16 @@ unsigned int dyna_mem(unsigned int addr, unsigned int value, int count,
 				address = addr + i*8;
 				dword = *((long long*)reg_cop1_double[value + i*2]);
 				write_dword_in_memory();
+				if(!address) break; // The store raised an exception
+				invalidate_store(addr + i*8, address, 8);
 			}
-			invalidate_func(addr);
 			break;
 		case MEM_SC:
 			if(llbit){
 				address = addr &= ~3;
 				word = reg[value];
 				write_word_in_memory();
-				invalidate_func(addr);
+				if(address) invalidate_store(addr, address, 4);
 			}
 			reg[value] = !!llbit;
 			llbit = 0;
@@ -436,7 +472,7 @@ unsigned int dyna_mem(unsigned int addr, unsigned int value, int count,
 				address = addr &= ~7;
 				dword = reg[value];
 				write_dword_in_memory();
-				invalidate_func(addr);
+				if(address) invalidate_store(addr, address, 8);
 			}
 			reg[value] = !!llbit;
 			llbit = 0;
@@ -444,6 +480,7 @@ unsigned int dyna_mem(unsigned int addr, unsigned int value, int count,
 		case MEM_SWL:
 			address = addr & ~3;
 			read_word_in_memory();
+			if(!address) break; // The read raised an exception
 			if((addr & 3) == 0){
 				word = reg[value];
 			} else {
@@ -452,11 +489,12 @@ unsigned int dyna_mem(unsigned int addr, unsigned int value, int count,
 				word = (word & ~mask) | ((reg[value] >> shift) & mask);
 			}
 			write_word_in_memory();
-			invalidate_func(addr);
+			if(address) invalidate_store(addr & ~3, address, 4);
 			break;
 		case MEM_SWR:
 			address = (addr + 3) & ~3;
 			read_word_in_memory();
+			if(!address) break; // The read raised an exception
 			if((-addr & 3) == 0){
 				word = reg[value];
 			} else {
@@ -465,11 +503,12 @@ unsigned int dyna_mem(unsigned int addr, unsigned int value, int count,
 				word = (word & ~mask) | ((reg[value] << shift) & mask);
 			}
 			write_word_in_memory();
-			invalidate_func(addr);
+			if(address) invalidate_store((addr + 3) & ~3, address, 4);
 			break;
 		case MEM_SDL:
 			address = addr & ~7;
 			read_dword_in_memory();
+			if(!address) break; // The read raised an exception
 			if((addr & 7) == 0){
 				dword = reg[value];
 			} else {
@@ -478,11 +517,12 @@ unsigned int dyna_mem(unsigned int addr, unsigned int value, int count,
 				dword = (dword & ~mask) | ((reg[value] >> shift) & mask);
 			}
 			write_dword_in_memory();
-			invalidate_func(addr);
+			if(address) invalidate_store(addr & ~7, address, 8);
 			break;
 		case MEM_SDR:
 			address = (addr + 7) & ~7;
 			read_dword_in_memory();
+			if(!address) break; // The read raised an exception
 			if((-addr & 7) == 0){
 				dword = reg[value];
 			} else {
@@ -491,7 +531,7 @@ unsigned int dyna_mem(unsigned int addr, unsigned int value, int count,
 				dword = (dword & ~mask) | ((reg[value] << shift) & mask);
 			}
 			write_dword_in_memory();
-			invalidate_func(addr);
+			if(address) invalidate_store((addr + 7) & ~7, address, 8);
 			break;
 		default:
 			abort();

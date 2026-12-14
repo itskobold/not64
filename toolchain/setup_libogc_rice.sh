@@ -149,6 +149,49 @@ m = m.replace(
 )
 with open("Makefile", "w") as f:
     f.write(m)
+
+# libogc2's lock_supp.c creates each newlib lock's mutex on first use. libogc-rice
+# takes newlib locks (stdio, kprintf, malloc) inside SYS_Init, before its mutex
+# object table exists, and LWP_MutexInit then walks an uninitialised queue: every
+# program crashes before main (black screen). libogc-rice's own lock code left an
+# uninitialised lock as a no-op, so do the same until multitasking is up.
+with open("libogc/lock_supp.c", "r") as f:
+    s = f.read()
+old_mutex = """static mutex_t GetMutex(_LOCK_T *lock, bool recursive)
+{
+\tif (*lock == __LOCK_INITIALIZER)
+\t\tLWP_MutexInit(lock, recursive);"""
+new_mutex = """static bool LocksReady(void)
+{
+\treturn __sys_state_up(__sys_state_get());
+}
+
+static mutex_t GetMutex(_LOCK_T *lock, bool recursive)
+{
+\tif (*lock == __LOCK_INITIALIZER) {
+\t\tif (!LocksReady())
+\t\t\treturn LWP_MUTEX_NULL;
+\t\tLWP_MutexInit(lock, recursive);
+\t}"""
+old_cond = """static cond_t GetCond(_COND_T *cond)
+{
+\tif (*cond == __COND_INITIALIZER)
+\t\tLWP_CondInit(cond);"""
+new_cond = """static cond_t GetCond(_COND_T *cond)
+{
+\tif (*cond == __COND_INITIALIZER) {
+\t\tif (!LocksReady())
+\t\t\treturn LWP_COND_NULL;
+\t\tLWP_CondInit(cond);
+\t}"""
+old_inc = "#include <sys/lock.h>\n"
+assert old_mutex in s, "GetMutex not found in lock_supp.c"
+assert old_cond in s, "GetCond not found in lock_supp.c"
+assert old_inc in s, "sys/lock.h include not found in lock_supp.c"
+s = s.replace(old_mutex, new_mutex).replace(old_cond, new_cond)
+s = s.replace(old_inc, old_inc + '#include "sys_state.h"\n', 1)
+with open("libogc/lock_supp.c", "w") as f:
+    f.write(s)
 PYEOF
 
 cat > libogc/newlibc.c <<'EOF'

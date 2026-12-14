@@ -331,7 +331,7 @@ int IplFont::drawStringWrap(int x, int y, char *string, float scale, bool center
 	{
 		if(*stringWork == 0) //end of string
 		{
-			if((stringWidth + tokenWidth <= maxWidth) || (numTokens = 0))
+			if((stringWidth + tokenWidth <= maxWidth) || (numTokens == 0))
 			{
 				if (stringWidth + tokenWidth > 0)
 				{
@@ -343,11 +343,14 @@ int IplFont::drawStringWrap(int x, int y, char *string, float scale, bool center
 			else
 			{
 				stringDraw = (char*)malloc(lineStop - lineStart + 1);
-				for (int i = 0; i < lineStop-lineStart; i++)
-					stringDraw[i] = lineStart[i];
-				stringDraw[lineStop-lineStart] = 0;
-				drawString( x, y+numLines*lineSpacing, stringDraw, scale, centered);
-				free(stringDraw);
+				if (stringDraw)
+				{
+					for (int i = 0; i < lineStop-lineStart; i++)
+						stringDraw[i] = lineStart[i];
+					stringDraw[lineStop-lineStart] = 0;
+					drawString( x, y+numLines*lineSpacing, stringDraw, scale, centered);
+					free(stringDraw);
+				}
 				numLines++;
 				lineStart = lineStop+1;
 				drawString( x, y+numLines*lineSpacing, lineStart, scale, centered);
@@ -371,11 +374,14 @@ int IplFont::drawStringWrap(int x, int y, char *string, float scale, bool center
 					lineStop = stringWork;
 
 				stringDraw = (char*)malloc(lineStop - lineStart + 1);
-				for (int i = 0; i < lineStop-lineStart; i++)
-					stringDraw[i] = lineStart[i];
-				stringDraw[lineStop-lineStart] = 0;
-				drawString( x, y+numLines*lineSpacing, stringDraw, scale, centered);
-				free(stringDraw);
+				if (stringDraw)
+				{
+					for (int i = 0; i < lineStop-lineStart; i++)
+						stringDraw[i] = lineStart[i];
+					stringDraw[lineStop-lineStart] = 0;
+					drawString( x, y+numLines*lineSpacing, stringDraw, scale, centered);
+					free(stringDraw);
+				}
 				numLines++;
 
 				lineStart = lineStop+1;

@@ -72,7 +72,7 @@ int loadSram(fileBrowser_file* savepath){
 	fileBrowser_file saveFile;
 	memcpy(&saveFile, savepath, sizeof(fileBrowser_file));
 	memset(&saveFile.name[0],0,FILE_BROWSER_MAX_PATH_LEN);
-	sprintf((char*)saveFile.name,"%s/%s%s.sra",savepath->name,ROM_SETTINGS.goodname,saveregionstr());
+	snprintf((char*)saveFile.name,sizeof(saveFile.name),"%s/%s%s.sra",savepath->name,ROM_SETTINGS.goodname,saveregionstr());
 
 	if(saveFile_readFile(&saveFile, &i, 4) == 4){ //file exists
 		saveFile.offset = 0;
@@ -97,12 +97,32 @@ int saveSram(fileBrowser_file* savepath){
 	fileBrowser_file saveFile;
 	memcpy(&saveFile, savepath, sizeof(fileBrowser_file));
 	memset(&saveFile.name[0],0,FILE_BROWSER_MAX_PATH_LEN);
-	sprintf((char*)saveFile.name,"%s/%s%s.sra",savepath->name,ROM_SETTINGS.goodname,saveregionstr());
+	snprintf((char*)saveFile.name,sizeof(saveFile.name),"%s/%s%s.sra",savepath->name,ROM_SETTINGS.goodname,saveregionstr());
 
 	if(saveFile_writeFile(&saveFile, sram, 0x8000)!=0x8000)
 	  return -1;
 
 	return 1;
+}
+
+// SRAM is 32 KB: clamp the transfer to it, and keep the RDRAM side inside rdram[]
+static void dma_sram(int to_sram, unsigned long len)
+{
+   unsigned long off  = (pi_register.pi_cart_addr_reg-0x08000000)&0xFFFE;
+   unsigned long dram = pi_register.pi_dram_addr_reg & MEMMASK;
+   unsigned long i;
+
+   if (off >= 0x8000) return;
+   if (len > 0x8000 - off) len = 0x8000 - off;
+   if (len > (MEMMASK+1) - dram) len = (MEMMASK+1) - dram;
+
+   for (i=0; i<len; i++)
+     {
+	if (to_sram)
+	  sram[(off+i)^S8] = ((unsigned char*)rdram)[(dram+i)^S8];
+	else
+	  ((unsigned char*)rdram)[(dram+i)^S8] = sram[(off+i)^S8];
+     }
 }
 
 void dma_pi_read()
@@ -120,9 +140,7 @@ void dma_pi_read()
 
 		  sramWritten = TRUE;
 
-		  for (i=0; i<(pi_register.pi_rd_len_reg & 0xFFFFFE)+2; i++)
-		    sram[(((pi_register.pi_cart_addr_reg-0x08000000)&0xFFFE)+i)^S8]=
-		    ((unsigned char*)rdram)[(pi_register.pi_dram_addr_reg+i)^S8];
+		  dma_sram(1, (pi_register.pi_rd_len_reg & 0xFFFFFE)+2);
 
 		  use_flashram = -1;
 	       }
@@ -195,9 +213,7 @@ void dma_pi_write()
 	     if (use_flashram != 1)
 	       {
 
-		  for (i=0; i<(pi_register.pi_wr_len_reg & 0xFFFFFE)+2; i++)
-		    ((unsigned char*)rdram)[(pi_register.pi_dram_addr_reg+i)^S8]=
-		    sram[(((pi_register.pi_cart_addr_reg-0x08000000)&0xFFFE)+i)^S8];
+		  dma_sram(0, (pi_register.pi_wr_len_reg & 0xFFFFFE)+2);
 		  use_flashram = -1;
 	       }
 	     else
@@ -290,44 +306,46 @@ void dma_pi_write()
    return;
 }
 
-void dma_sp_write()
+// SP DMA: the SP side wraps inside the selected 4 KB bank (DMEM or IMEM)
+// and the RDRAM side wraps at the end of RDRAM, as on the real hardware.
+static void dma_sp(int to_sp, unsigned int l)
 {
    unsigned int i;
-
-   unsigned int l = sp_register.sp_rd_len_reg;
 
    unsigned int length = ((l & 0xfff) | 7) + 1;
    unsigned int count = ((l >> 12) & 0xff) + 1;
    unsigned int skip = ((l >> 20) & 0xfff);
 
-   unsigned char *spmem = SP_DMEMb + (sp_register.sp_mem_addr_reg & 0x1ff8);
-   unsigned char *dram = rdramb + (sp_register.sp_dram_addr_reg & 0xfffff8);
+   unsigned int bank = sp_register.sp_mem_addr_reg & 0x1000;
+   unsigned int mem  = sp_register.sp_mem_addr_reg & 0xff8;
+   unsigned int dram = sp_register.sp_dram_addr_reg & MEMMASK & ~7;
 
    for(i=0; i<count; i++) {
-     spmem = memcpy(spmem, dram, length);
-     spmem += length;
-     dram += length + skip;
+     unsigned int rem = length;
+     while(rem) {
+       unsigned int n = rem;
+       unsigned char *spmem = SP_DMEMb + bank + mem;
+       unsigned char *dmem  = rdramb + dram;
+       if(n > 0x1000 - mem) n = 0x1000 - mem;
+       if(n > (MEMMASK+1) - dram) n = (MEMMASK+1) - dram;
+       if(to_sp) memcpy(spmem, dmem, n);
+       else      memcpy(dmem, spmem, n);
+       rem -= n;
+       mem  = (mem + n) & 0xfff;
+       dram = (dram + n) & MEMMASK;
+     }
+     dram = (dram + skip) & MEMMASK;
    }
+}
+
+void dma_sp_write()
+{
+   dma_sp(1, sp_register.sp_rd_len_reg);
 }
 
 void dma_sp_read()
 {
-   unsigned int i;
-
-   unsigned int l = sp_register.sp_wr_len_reg;
-
-   unsigned int length = ((l & 0xfff) | 7) + 1;
-   unsigned int count = ((l >> 12) & 0xff) + 1;
-   unsigned int skip = ((l >> 20) & 0xfff);
-
-   unsigned char *spmem = SP_DMEMb + (sp_register.sp_mem_addr_reg & 0x1ff8);
-   unsigned char *dram = rdramb + (sp_register.sp_dram_addr_reg & 0xfffff8);
-
-   for(i=0; i<count; i++) {
-     dram = memcpy(dram, spmem, length);
-     spmem += length;
-     dram += length + skip;
-   }
+   dma_sp(0, sp_register.sp_wr_len_reg);
 }
 
 void dma_si_write()
@@ -339,7 +357,7 @@ void dma_si_write()
 	stop=1;
      }
    for (i=0; i<(64/4); i++)
-     PIF_RAM[i] = sl(rdram[si_register.si_dram_addr/4+i]);
+     PIF_RAM[i] = sl(rdram[((si_register.si_dram_addr + i*4) & MEMMASK)/4]);
    update_pif_write();
    update_count();
    add_interupt_event(SI_INT, /*0x100*/0x900);
@@ -355,7 +373,7 @@ void dma_si_read()
      }
    update_pif_read();
    for (i=0; i<(64/4); i++)
-     rdram[si_register.si_dram_addr/4+i] = sl(PIF_RAM[i]);
+     rdram[((si_register.si_dram_addr + i*4) & MEMMASK)/4] = sl(PIF_RAM[i]);
    update_count();
    add_interupt_event(SI_INT, /*0x100*/0x900);
 }

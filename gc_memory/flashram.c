@@ -67,6 +67,8 @@ static unsigned char flashram[0x20000] __attribute__((aligned(32)));
 #endif
 
 static unsigned long erase_offset, write_pointer;
+// erase_offset is a 128-byte page inside the 128 KB flash
+#define FLASHRAM_SECTOR_MASK 0x1FF80
 
 BOOL flashramWritten = FALSE;
 
@@ -75,7 +77,7 @@ int loadFlashram(fileBrowser_file* savepath){
 	fileBrowser_file saveFile;
 	memcpy(&saveFile, savepath, sizeof(fileBrowser_file));
 	memset(&saveFile.name[0],0,FILE_BROWSER_MAX_PATH_LEN);
-	sprintf((char*)saveFile.name,"%s/%s%s.fla",savepath->name,ROM_SETTINGS.goodname,saveregionstr());
+	snprintf((char*)saveFile.name,sizeof(saveFile.name),"%s/%s%s.fla",savepath->name,ROM_SETTINGS.goodname,saveregionstr());
 
 	if(saveFile_readFile(&saveFile, &i, 4) == 4) {  //file exists
 		saveFile.offset = 0;
@@ -99,7 +101,7 @@ int saveFlashram(fileBrowser_file* savepath){
 	fileBrowser_file saveFile;
 	memcpy(&saveFile, savepath, sizeof(fileBrowser_file));
 	memset(&saveFile.name[0],0,FILE_BROWSER_MAX_PATH_LEN);
-	sprintf((char*)saveFile.name,"%s/%s%s.fla",savepath->name,ROM_SETTINGS.goodname,saveregionstr());
+	snprintf((char*)saveFile.name,sizeof(saveFile.name),"%s/%s%s.fla",savepath->name,ROM_SETTINGS.goodname,saveregionstr());
 
 	if(saveFile_writeFile(&saveFile, flashram, 0x20000)!=0x20000)
 	  return -1;
@@ -123,6 +125,10 @@ void load_flashram_infos(char *buf)
    memcpy(&status       , buf+8 , 8);
    memcpy(&erase_offset , buf+16, 4);
    memcpy(&write_pointer, buf+20, 4);
+   // Values from a savestate are untrusted: keep them inside the buffers
+   erase_offset  &= FLASHRAM_SECTOR_MASK;
+   write_pointer &= RDRAM_MASK;
+   if ((unsigned int)mode > STATUS_MODE) mode = NOPES_MODE;
 }
 
 void init_flashram()
@@ -145,14 +151,14 @@ void flashram_command(unsigned long command)
    switch(command & 0xff000000)
      {
       case 0x4b000000:
-	erase_offset = (command & 0xffff) * 128;
+	erase_offset = ((command & 0xffff) * 128) & FLASHRAM_SECTOR_MASK;
 	break;
       case 0x78000000:
 	mode = ERASE_MODE;
 	status = 0x1111800800c20000LL;
 	break;
       case 0xa5000000:
-	erase_offset = (command & 0xffff) * 128;
+	erase_offset = ((command & 0xffff) * 128) & FLASHRAM_SECTOR_MASK;
 	status = 0x1111800400c20000LL;
 	break;
       case 0xb4000000:
@@ -180,7 +186,7 @@ void flashram_command(unsigned long command)
 
 		  for (i=0; i<128; i++)
 		    flashram[(erase_offset+i)^S8]=
-		    ((unsigned char*)rdram)[(write_pointer+i)^S8];
+		    ((unsigned char*)rdram)[((write_pointer+i)&RDRAM_MASK)^S8];
 
 	       }
 	     break;
@@ -214,14 +220,22 @@ void dma_read_flashram()
    switch(mode)
      {
       case STATUS_MODE:
-	rdram[pi_register.pi_dram_addr_reg/4] = (unsigned long)(status >> 32);
-	rdram[pi_register.pi_dram_addr_reg/4+1] = (unsigned long)(status);
+	rdram[((pi_register.pi_dram_addr_reg & RDRAM_MASK)/4) & ~1] = (unsigned long)(status >> 32);
+	rdram[(((pi_register.pi_dram_addr_reg & RDRAM_MASK)/4) & ~1)+1] = (unsigned long)(status);
 	break;
       case READ_MODE:
-
-	for (i=0; i<(pi_register.pi_wr_len_reg & 0x0FFFFFE)+2; i++)
-	  ((unsigned char*)rdram)[(pi_register.pi_dram_addr_reg+i)^S8]=
-	  flashram[(((pi_register.pi_cart_addr_reg-0x08000000)&0xFFFE)*2+i)^S8];
+	{
+	  unsigned long src = ((pi_register.pi_cart_addr_reg-0x08000000)&0xFFFE)*2;
+	  unsigned long dst = pi_register.pi_dram_addr_reg & RDRAM_MASK;
+	  unsigned long len = (pi_register.pi_wr_len_reg & 0x0FFFFFE)+2;
+	  // Clamp to the 128 KB flash and to the end of RDRAM
+	  if (src >= 0x20000) break;
+	  if (len > 0x20000 - src) len = 0x20000 - src;
+	  if (len > RDRAM_SIZE - dst) len = RDRAM_SIZE - dst;
+	  for (i=0; i<len; i++)
+	    ((unsigned char*)rdram)[(dst+i)^S8]=
+	    flashram[(src+i)^S8];
+	}
 	break;
       default:
 	printf("unknown dma_read_flashram:%x\n", mode);

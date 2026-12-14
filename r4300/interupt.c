@@ -45,7 +45,7 @@ static int SPECIAL_done = 0;
 int vi_field            = 0;
 unsigned long next_vi   = 0;
 
-#define QUEUE_SIZE 8
+#define QUEUE_SIZE 16 // room for every event type plus slack
 
 static interupt_queue *q = NULL;
 static interupt_queue *qstack[QUEUE_SIZE];
@@ -66,11 +66,13 @@ static interupt_queue* queue_malloc(size_t Bytes)
 
 static void queue_free(interupt_queue *qToFree)
 {
-       if (qToFree < qbase || qToFree >= qbase + sizeof(interupt_queue) * QUEUE_SIZE)
+       // qbase is an interupt_queue*, so the bound is in elements, not bytes
+       if (qToFree < qbase || qToFree >= qbase + QUEUE_SIZE)
        {
                free(qToFree); //must be a non-stack memory allocation
                return;
        }
+       if (qstackindex == 0) return; // pool already full: double free
        qstackindex --;
        qstack[qstackindex] = qToFree;
 }
@@ -264,15 +266,11 @@ void translate_event_queue(unsigned long base)
 }
 
 // save the queue (for save states)
-int save_eventqueue_infos(char *buf)
+int save_eventqueue_infos(char *buf, int size)
 {
   int len = 0;
   interupt_queue *aux = q;
-  if (q == NULL) {
-    *((unsigned long*)&buf[0]) = 0xFFFFFFFF;
-    return 4;
-  }
-  while (aux != NULL) {
+  while (aux != NULL && len + 8 + 4 <= size) {
     memcpy(buf+len  , &aux->type , 4);
     memcpy(buf+len+4, &aux->count, 4);
     len += 8;
@@ -282,16 +280,17 @@ int save_eventqueue_infos(char *buf)
   return len+4;
 }
 
-// load the queue (for save states)
-void load_eventqueue_infos(char *buf)
+// load the queue (for save states); len is the size of the pairs, excluding the terminator
+void load_eventqueue_infos(char *buf, int len)
 {
-  unsigned int len = 0, type = 0, count = 0;
+  int i;
+  unsigned int type = 0, count = 0;
   clear_queue();
-  while (*((unsigned long*)&buf[len]) != 0xFFFFFFFF) {
-    type  = *((unsigned long*)&buf[len]);
-    count = *((unsigned long*)&buf[len+4]);
+  for (i = 0; i + 8 <= len; i += 8) {
+    type  = *((unsigned long*)&buf[i]);
+    count = *((unsigned long*)&buf[i+4]);
+    if (type == 0xFFFFFFFF) break;
     add_interupt_event_count(type, count);
-    len += 8;
   }
 }
 

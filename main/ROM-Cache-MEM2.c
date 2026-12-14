@@ -39,6 +39,19 @@ static char  ROMCompressed;
 static char* ROMCache = ROMCACHE_LO;
 static int   ROMCacheSize = ROMCACHE_SIZE;
 
+// How much of a window starting at UNCLAIMED_LO can be used: it must stay
+// below the top of the MEM2 arena, above which IOS lives
+static int unclaimed_window_size(int wanted)
+{
+	unsigned long lo = (unsigned long)UNCLAIMED_LO;
+	unsigned long hi = (unsigned long)SYS_GetArena2Hi();
+	if (hi <= lo)
+		return 0;
+	if (hi - lo < (unsigned long)wanted)
+		wanted = (int)(hi - lo);
+	return wanted & ~(64*KB - 1);
+}
+
 void ROMCache_init(fileBrowser_file* file)
 {
 	PKZIPHEADER pkzip;
@@ -63,7 +76,7 @@ void ROMCache_init(fileBrowser_file* file)
 			switch (SYS_GetSimulatedMem2Size()) {
 				case 128*MB:
 					ROMCache = ROMCACHE_128MB_LO;
-					ROMCacheSize = ROMCACHE_128MB_SIZE;
+					ROMCacheSize = unclaimed_window_size(ROMCACHE_128MB_SIZE);
 					break;
 				case 64*MB:
 					ROMCache = ROMCACHE_64_128MB_LO;
@@ -79,7 +92,7 @@ void ROMCache_init(fileBrowser_file* file)
 			switch (SYS_GetSimulatedMem2Size()) {
 				case 256*MB:
 					ROMCache = ROMCACHE_256MB_LO;
-					ROMCacheSize = ROMCACHE_256MB_SIZE;
+					ROMCacheSize = unclaimed_window_size(ROMCACHE_256MB_SIZE);
 					break;
 				case 128*MB:
 					ROMCache = ROMCACHE_128_256MB_LO;
@@ -95,6 +108,11 @@ void ROMCache_init(fileBrowser_file* file)
 					break;
 			}
 			break;
+	}
+	if (ROMCacheSize < ROMCACHE_SIZE) {
+		// The large window is not available: use the standard one
+		ROMCache = ROMCACHE_LO;
+		ROMCacheSize = ROMCACHE_SIZE;
 	}
 	
 	ROMTooBig = rom_length > ROMCacheSize;
@@ -140,50 +158,41 @@ int ROMCache_load(fileBrowser_file* file)
 	
 	sprintf(txt, "Loading ROM %s into MEM2", ROMTooBig ? "partially" : "fully");
 	
-	if (ROMCompressed) {
-		unsigned char buf[ZIPCHUNK];
-		do {
+	int swap_checked = 0;
+	unsigned char buf[ZIPCHUNK];
+	do {
+		if (ROMCompressed) {
 			bytes_read = romFile_readFile(file, buf, ZIPCHUNK);
-			if (bytes_read < 0)
+			if (bytes_read <= 0) // error, or the file ended early
 				return ROM_CACHE_ERROR_READ;
 			
-			bytes_read = inflate_chunk(ROMCache + i, buf, bytes_read);
+			// Never inflate past the space reserved for the ROM
+			bytes_read = inflate_chunk(ROMCache + i, rom_length - i, buf, bytes_read);
 			if (bytes_read < 0)
 				return ROM_CACHE_ERROR_READ;
-			
-			if (i == 0 && init_byte_swap(*(u32*)ROMCache) == BYTE_SWAP_BAD) {
+		} else {
+			unsigned int want = rom_length - i < 32*KB ? rom_length - i : 32*KB;
+			bytes_read = romFile_readFile(file, ROMCache + i, want);
+			if (bytes_read <= 0) // error, or the file ended early
+				return ROM_CACHE_ERROR_READ;
+		}
+		
+		if (!swap_checked && i + bytes_read >= 4) {
+			if (init_byte_swap(*(u32*)ROMCache) == BYTE_SWAP_BAD) {
 				romFile_deinit(file);
 				return ROM_CACHE_INVALID_ROM;
 			}
-			
-			byte_swap(ROMCache + (i & ~3), bytes_read + (i & 3));
-			i += bytes_read;
-			
-			if (VIDEO_GetRetraceCount() - count > 2) {
-				LoadingBar_showBar((float)i / rom_length, txt);
-				count = VIDEO_GetRetraceCount();
-			}
-		} while (i < rom_length);
-	} else {
-		do {
-			bytes_read = romFile_readFile(file, ROMCache + i, 32*KB);
-			if (bytes_read < 0)
-				return ROM_CACHE_ERROR_READ;
-			
-			if (i == 0 && init_byte_swap(*(u32*)ROMCache) == BYTE_SWAP_BAD) {
-				romFile_deinit(file);
-				return ROM_CACHE_INVALID_ROM;
-			}
-			
-			byte_swap(ROMCache + (i & ~3), bytes_read + (i & 3));
-			i += bytes_read;
-			
-			if (VIDEO_GetRetraceCount() - count > 2) {
-				LoadingBar_showBar((float)i / rom_length, txt);
-				count = VIDEO_GetRetraceCount();
-			}
-		} while (i < rom_length);
-	}
+			swap_checked = 1;
+		}
+		
+		byte_swap(ROMCache + (i & ~3), bytes_read + (i & 3));
+		i += bytes_read;
+		
+		if (VIDEO_GetRetraceCount() - count > 2) {
+			LoadingBar_showBar((float)i / rom_length, txt);
+			count = VIDEO_GetRetraceCount();
+		}
+	} while (i < rom_length);
 	
 	return 0;
 }

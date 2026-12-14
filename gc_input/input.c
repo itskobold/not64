@@ -448,44 +448,64 @@ int load_configurations(FILE* f, controller_t* controller){
 		'W', 64, controller->identifier, CONTROLLER_CONFIG_VERSION
 	};
 	char actual[4];
-	fread(actual, 1, 4, f);
-	if(memcmp(magic, actual, 4))
+	if(fread(actual, 1, 4, f) != 4 || memcmp(magic, actual, 4))
 		return 0;
-	
-	inline button_t* getPointer(button_t* list, int size){
-		int index;
-		fread(&index, 4, 1, f);
-		return list + (index % size);
+
+	// The file is untrusted: check every read and index. A mapping that is
+	// out of range falls back to the default; a short file loads nothing.
+	controller_config_t slots[4];
+	const controller_config_t* def = &controller->config_default;
+	int ok = 1;
+
+	inline int readInt(int* value){
+		if(fread(value, 4, 1, f) != 1){
+			ok = 0;
+			return 0;
+		}
+		return 1;
 	}
-	inline button_t* getButton(void){
-		return getPointer(controller->buttons, controller->num_buttons);
+	inline button_t* getPointer(button_t* list, int size, button_t* fallback){
+		int index;
+		if(!readInt(&index) || index < 0 || index >= size)
+			return fallback;
+		return list + index;
+	}
+	inline button_t* getButton(button_t* fallback){
+		return getPointer(controller->buttons, controller->num_buttons, fallback);
 	}
 	
 	for(i=0; i<4; ++i){
-		controller->config_slot[i].DL = getButton();
-		controller->config_slot[i].DR = getButton();
-		controller->config_slot[i].DU = getButton();
-		controller->config_slot[i].DD = getButton();
+		slots[i] = *def;
+		slots[i].DL = getButton(def->DL);
+		slots[i].DR = getButton(def->DR);
+		slots[i].DU = getButton(def->DU);
+		slots[i].DD = getButton(def->DD);
 		
-		controller->config_slot[i].A     = getButton();
-		controller->config_slot[i].B     = getButton();
-		controller->config_slot[i].START = getButton();
+		slots[i].A     = getButton(def->A);
+		slots[i].B     = getButton(def->B);
+		slots[i].START = getButton(def->START);
 		
-		controller->config_slot[i].L = getButton();
-		controller->config_slot[i].R = getButton();
-		controller->config_slot[i].Z = getButton();
+		slots[i].L = getButton(def->L);
+		slots[i].R = getButton(def->R);
+		slots[i].Z = getButton(def->Z);
 		
-		controller->config_slot[i].CL = getButton();
-		controller->config_slot[i].CR = getButton();
-		controller->config_slot[i].CU = getButton();
-		controller->config_slot[i].CD = getButton();
+		slots[i].CL = getButton(def->CL);
+		slots[i].CR = getButton(def->CR);
+		slots[i].CU = getButton(def->CU);
+		slots[i].CD = getButton(def->CD);
 		
-		controller->config_slot[i].analog = 
-			getPointer(controller->analog_sources, controller->num_analog_sources);
-		controller->config_slot[i].exit =
-			getPointer(controller->menu_combos, controller->num_menu_combos);
-		fread(&controller->config_slot[i].inverted, 4, 1, f);
+		slots[i].analog = 
+			getPointer(controller->analog_sources, controller->num_analog_sources, def->analog);
+		slots[i].exit =
+			getPointer(controller->menu_combos, controller->num_menu_combos, def->exit);
+		int inverted;
+		if(readInt(&inverted))
+			slots[i].inverted = inverted & 3;
 	}
+
+	if(!ok)
+		return 0;
+	memcpy(controller->config_slot, slots, sizeof(slots));
 
 	if (loadButtonSlot != LOADBUTTON_DEFAULT)
 		for(j=0; j<4; ++j)

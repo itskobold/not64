@@ -516,7 +516,7 @@ void gSPVertex( u32 v, u32 n, u32 v0 )
 
 	Vertex *vertex = (Vertex*)&RDRAM[address];
 
-	if ((n + v0) < (80))
+	if ((v0 < 80) && (n <= 80 - v0))
 	{
 		for (unsigned int i = v0; i < n + v0; i++)
 		{
@@ -587,7 +587,7 @@ void gSPNIVertex( u32 v, u32 n, u32 v0 )
 
 	Vertex* vertex = (Vertex*)&RDRAM[address];
 
-	if ((n + v0) < (80))
+	if ((v0 < 80) && (n <= 80 - v0))
 	{
 		for (unsigned int i = v0; i < n + v0; i++)
 		{
@@ -645,7 +645,7 @@ void gSPCIVertex( u32 v, u32 n, u32 v0 )
 
 	PDVertex *vertex = (PDVertex*)&RDRAM[address];
 
-	if ((n + v0) < (80))
+	if ((v0 < 80) && (n <= 80 - v0))
 	{
 		for (unsigned int i = v0; i < n + v0; i++)
 		{
@@ -720,7 +720,7 @@ void gSPDMAVertex( u32 v, u32 n, u32 v0 )
 		return;
 	}
 
-	if ((n + v0) < (80))
+	if ((v0 < 80) && (n <= 80 - v0))
 	{
 		for (unsigned int i = v0; i < n + v0; i++)
 		{
@@ -816,7 +816,9 @@ void gSPDisplayList( u32 dl )
 
 void gSPDMADisplayList( u32 dl, u32 n )
 {
-	if ((dl + (n << 3)) > RDRAMSize)
+	u32 start = RSP_SegmentToPhysical( dl );
+
+	if ((start + (n << 3)) > RDRAMSize)
 	{
 #ifdef DEBUG
 		DebugMsg( DEBUG_HIGH | DEBUG_ERROR, "// Attempting to load display list from invalid address\n" );
@@ -828,9 +830,9 @@ void gSPDMADisplayList( u32 dl, u32 n )
 
 	u32 curDL = RSP.PC[RSP.PCi];
 
-	RSP.PC[RSP.PCi] = RSP_SegmentToPhysical( dl );
+	RSP.PC[RSP.PCi] = start;
 
-	while ((RSP.PC[RSP.PCi] - dl) < (n << 3))
+	while ((RSP.PC[RSP.PCi] - start) < (n << 3))
 	{
 		if ((RSP.PC[RSP.PCi] + 8) > RDRAMSize)
 		{
@@ -909,7 +911,7 @@ void gSPBranchLessZ( u32 branchdl, u32 vtx, f32 zval )
 		return;
 	}
 
-	if (gSP.vertices[vtx].z <= zval)
+	if ((vtx < 80) && (gSP.vertices[vtx].z <= zval))
 		RSP.PC[RSP.PCi] = address;
 
 #ifdef DEBUG
@@ -1064,6 +1066,12 @@ void gSPDMATriangles( u32 tris, u32 n )
 				gSP.geometryMode |= G_CULL_FRONT;
 		}
 		gSP.changed |= CHANGED_GEOMETRYMODE;
+
+		if ((triangles->v0 >= 80) || (triangles->v1 >= 80) || (triangles->v2 >= 80))
+		{
+			triangles++;
+			continue;
+		}
 		
 		gSP.vertices[triangles->v0].s = _FIXED2FLOAT( triangles->s0, 5 );
 		gSP.vertices[triangles->v0].t = _FIXED2FLOAT( triangles->t0, 5 );
@@ -1254,6 +1262,9 @@ void gSPInsertMatrix( u32 where, u32 num )
 
 void gSPModifyVertex( u32 vtx, u32 where, u32 val )
 {
+	if (vtx >= 80)
+		return;
+
 	switch (where)
 	{
 		case G_MWO_POINT_RGBA:
@@ -1484,6 +1495,8 @@ void gSPLineW3D( s32 v0, s32 v1, s32 wd, s32 flag )
 void gSPBgRect1Cyc( u32 bg )
 {
 	u32 address = RSP_SegmentToPhysical( bg );
+	if (address + sizeof( uObjScaleBg ) > RDRAMSize)
+		return;
 	uObjScaleBg *objScaleBg = (uObjScaleBg*)&RDRAM[address];
 
 	gSP.bgImage.address = RSP_SegmentToPhysical( objScaleBg->imagePtr );
@@ -1566,6 +1579,8 @@ void gSPBgRect1Cyc( u32 bg )
 void gSPBgRectCopy( u32 bg )
 {
 	u32 address = RSP_SegmentToPhysical( bg );
+	if (address + sizeof( uObjBg ) > RDRAMSize)
+		return;
 	uObjBg *objBg = (uObjBg*)&RDRAM[address];
 
 	gSP.bgImage.address = RSP_SegmentToPhysical( objBg->imagePtr );
@@ -1592,6 +1607,8 @@ void gSPBgRectCopy( u32 bg )
 void gSPObjRectangle( u32 sp )
 {
 	u32 address = RSP_SegmentToPhysical( sp );
+	if (address + sizeof( uObjSprite ) > RDRAMSize)
+		return;
 	uObjSprite *objSprite = (uObjSprite*)&RDRAM[address];
 
 	f32 scaleW = _FIXED2FLOAT( objSprite->scaleW, 10 );
@@ -1607,9 +1624,13 @@ void gSPObjRectangle( u32 sp )
 void gSPObjLoadTxtr( u32 tx )
 {
 	u32 address = RSP_SegmentToPhysical( tx );
+	if (address + sizeof( uObjTxtr ) > RDRAMSize)
+		return;
 	uObjTxtr *objTxtr = (uObjTxtr*)&RDRAM[address];
+	// sid is a byte offset into the 4-word status array
+	u32 sid = (objTxtr->block.sid >> 2) & 3;
 
-	if ((gSP.status[objTxtr->block.sid >> 2] & objTxtr->block.mask) != objTxtr->block.flag)
+	if ((gSP.status[sid] & objTxtr->block.mask) != objTxtr->block.flag)
 	{
 		switch (objTxtr->block.type)
 		{
@@ -1629,13 +1650,15 @@ void gSPObjLoadTxtr( u32 tx )
 				gDPLoadTLUT( 7, 0, 0, objTxtr->tlut.pnum << 2, 0 );
 				break;
 		}
-		gSP.status[objTxtr->block.sid >> 2] = (gSP.status[objTxtr->block.sid >> 2] & ~objTxtr->block.mask) | (objTxtr->block.flag & objTxtr->block.mask);
+		gSP.status[sid] = (gSP.status[sid] & ~objTxtr->block.mask) | (objTxtr->block.flag & objTxtr->block.mask);
 	}
 }
 
 void gSPObjSprite( u32 sp )
 {
 	u32 address = RSP_SegmentToPhysical( sp );
+	if (address + sizeof( uObjSprite ) > RDRAMSize)
+		return;
 	uObjSprite *objSprite = (uObjSprite*)&RDRAM[address];
 
 	f32 scaleW = _FIXED2FLOAT( objSprite->scaleW, 10 );
@@ -1722,6 +1745,8 @@ void gSPObjLoadTxRectR( u32 txsp )
 void gSPObjMatrix( u32 mtx )
 {
 	u32 address = RSP_SegmentToPhysical( mtx );
+	if (address + sizeof( uObjMtx ) > RDRAMSize)
+		return;
 	uObjMtx *objMtx = (uObjMtx*)&RDRAM[address];
 
 	gSP.objMatrix.A = _FIXED2FLOAT( objMtx->A, 16 );

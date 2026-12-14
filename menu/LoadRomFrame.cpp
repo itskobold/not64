@@ -122,13 +122,23 @@ void Func_LoadFromAuto()
 {
 	if (!strlen(&romPath[0])) return;
 #ifdef HW_RVL
+	// USB devices are mounted as "fat:" (any "usbN:" too)
 	if (!strncmp(&romPath[0], "usb", 3) && (romPath[3] == ':' || (isdigit(romPath[3]) && romPath[4] == ':')))
+	{
+		char *colon = strchr(&romPath[0], ':');
+		memmove(&romPath[3], colon, strlen(colon) + 1);
 		strncpy(&romPath[0], "fat", 3);
+	}
 #endif
-	strcpy(topLevel_libfat_Auto.name, &romPath[0]);
+	// The path must fit in the browser's name field
+	if (strlen(&romPath[0]) >= sizeof(topLevel_libfat_Auto.name)) return;
+	snprintf(topLevel_libfat_Auto.name, sizeof(topLevel_libfat_Auto.name), "%s", &romPath[0]);
 	char *sep = strrchr(topLevel_libfat_Auto.name, '/');
 	if (sep)
 		*sep = '\0';
+
+	// Deinit any existing romFile state (it may hold the previous ROM open)
+	if(romFile_deinit) romFile_deinit( romFile_topLevel );
 
 	// Change all the romFile pointers
 	romFile_topLevel = &topLevel_libfat_Auto;

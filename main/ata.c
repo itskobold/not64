@@ -13,6 +13,7 @@
 #include <unistd.h>
 #include <ogc/exi.h>
 #include <ogc/machine/processor.h>
+#include <ogc/lwp_watchdog.h>
 #include "ata.h"
 
 #define IDE_EXI_V1 0
@@ -25,6 +26,38 @@ static int _ideexi_version = IDE_EXI_V1;
 
 // Drive information struct
 typeDriveInfo ataDriveInfo;
+
+// A drive that stays busy longer than this is treated as failed
+#define ATA_TIMEOUT_MS 5000
+
+static inline u8 ataReadStatusReg(int chn);
+
+// Wait for BSY to clear. Returns the status, or -1 on timeout.
+static int ataWaitNotBusy(int chn)
+{
+	u64 start = gettime();
+	u8 status;
+	while ((status = ataReadStatusReg(chn)) & ATA_SR_BSY) {
+		if (ticks_to_millisecs(diff_ticks(start, gettime())) > ATA_TIMEOUT_MS)
+			return -1;
+	}
+	return status;
+}
+
+// Wait for the drive to request a data transfer.
+// Returns 0, or -1 on timeout or a drive error.
+static int ataWaitDRQ(int chn)
+{
+	u64 start = gettime();
+	u8 status;
+	while (!((status = ataReadStatusReg(chn)) & ATA_SR_DRQ)) {
+		if (status & ATA_SR_ERR)
+			return -1;
+		if (ticks_to_millisecs(diff_ticks(start, gettime())) > ATA_TIMEOUT_MS)
+			return -1;
+	}
+	return 0;
+}
 
 // Returns 8 bits from the ATA Status register
 static inline u8 ataReadStatusReg(int chn)
@@ -197,7 +230,7 @@ int _ideExiVersion(int chn) {
 // Returns 0 on success, -1 otherwise
 u32 _ataDriveIdentify(int chn) {
   	u16 tmp,retries = 50;
-  	u32 i = 0;
+  	int i = 0;
 
   	memset(&ataDriveInfo, 0, sizeof(typeDriveInfo));
 
@@ -261,19 +294,21 @@ u32 _ataDriveIdentify(int chn) {
 										(*(u16*) &buffer[ATA_IDENT_LBASECTORS]);
 	}
 	
-	i = 20;
 	// copy serial string
 	memcpy(&ataDriveInfo.serial[0], &buffer[ATA_IDENT_SERIAL],20);
+	ataDriveInfo.serial[20] = 0;
 	// cut off the string (usually has trailing spaces)
-	while((ataDriveInfo.serial[i] == ' ' || !ataDriveInfo.serial[i]) && i >=0) {
+	i = 19;
+	while(i >= 0 && (ataDriveInfo.serial[i] == ' ' || !ataDriveInfo.serial[i])) {
 		ataDriveInfo.serial[i] = 0;
 		i--;
 	}
 	// copy model string
 	memcpy(&ataDriveInfo.model[0], &buffer[ATA_IDENT_MODEL],40);
+	ataDriveInfo.model[40] = 0;
 	// cut off the string (usually has trailing spaces)
-	i = 40;
-	while((ataDriveInfo.model[i] == ' ' || !ataDriveInfo.model[i]) && i >=0) {
+	i = 39;
+	while(i >= 0 && (ataDriveInfo.model[i] == ' ' || !ataDriveInfo.model[i])) {
 		ataDriveInfo.model[i] = 0;
 		i--;
 	}
@@ -289,7 +324,8 @@ int ataUnlock(int chn, int useMaster, char *password)
 	u32 i;
   	
   	// Wait for drive to be ready (BSY to clear)
-	while(ataReadStatusReg(chn) & ATA_SR_BSY);
+	if(ataWaitNotBusy(chn) < 0)
+		return 0;
   	
 	// Select the device
   	ataWriteByte(chn, ATA_REG_DEVICE, 0);
@@ -297,13 +333,17 @@ int ataUnlock(int chn, int useMaster, char *password)
 	// Write the appropriate unlock command
   	ataWriteByte(chn, ATA_REG_COMMAND, ATA_CMD_UNLOCK);
 
-	while(!(ataReadStatusReg(chn) & ATA_SR_DRQ));
+	if(ataWaitDRQ(chn) < 0)
+		return 0;
 	
 	// Fill an unlock struct
 	unlockStruct unlock;
 	memset(&unlock, 0, sizeof(unlockStruct));
 	unlock.type = useMaster;
-	memcpy(unlock.password, password, strlen(password));
+	size_t passlen = strlen(password);
+	if(passlen > sizeof(unlock.password))
+		passlen = sizeof(unlock.password);
+	memcpy(unlock.password, password, passlen);
 
 	// write data to the drive 
 	u16 *ptr = (u16*)&unlock;
@@ -312,7 +352,8 @@ int ataUnlock(int chn, int useMaster, char *password)
 	}
 	
 	// Wait for the write
-	while(ataReadStatusReg(chn) & ATA_SR_BSY);
+	if(ataWaitNotBusy(chn) < 0)
+		return 0;
 	
 	return !(ataReadErrorReg(chn) & ATA_ER_ABRT);
 }
@@ -324,7 +365,8 @@ int _ataReadSector(int chn, u64 lba, u32 *Buffer)
 	u32 temp = 0;
   	
   	// Wait for drive to be ready (BSY to clear)
-	while(ataReadStatusReg(chn) & ATA_SR_BSY);
+	if(ataWaitNotBusy(chn) < 0)
+		return 1;
   	
 	// Select the device differently based on 28 or 48bit mode
 	if(ataDriveInfo.lba48Support) {
@@ -358,7 +400,12 @@ int _ataReadSector(int chn, u64 lba, u32 *Buffer)
   	ataWriteByte(chn, ATA_REG_COMMAND, ataDriveInfo.lba48Support ? ATA_CMD_READSECTEXT : ATA_CMD_READSECT);
 
 	// Wait for BSY to clear
-	while((temp = ataReadStatusReg(chn)) & ATA_SR_BSY);
+	{
+		int status = ataWaitNotBusy(chn);
+		if(status < 0)
+			return 1;
+		temp = status;
+	}
 	
 	// If the error bit was set, fail.
 	if(temp & ATA_SR_ERR) {
@@ -366,7 +413,8 @@ int _ataReadSector(int chn, u64 lba, u32 *Buffer)
 	}
 
 	// Wait for drive to request data transfer
-	while(!(ataReadStatusReg(chn) & ATA_SR_DRQ));
+	if(ataWaitDRQ(chn) < 0)
+		return 1;
 	
 	// read data from drive
 	ata_read_buffer(chn, Buffer);
@@ -386,7 +434,8 @@ int _ataWriteSector(int chn, u64 lba, u32 *Buffer)
 	u32 i, temp;
   	
   	// Wait for drive to be ready (BSY to clear)
-	while(ataReadStatusReg(chn) & ATA_SR_BSY);
+	if(ataWaitNotBusy(chn) < 0)
+		return 1;
   	
 	// Select the device differently based on 28 or 48bit mode
 	if(ataDriveInfo.lba48Support) {
@@ -420,14 +469,20 @@ int _ataWriteSector(int chn, u64 lba, u32 *Buffer)
   	ataWriteByte(chn, ATA_REG_COMMAND, ataDriveInfo.lba48Support ? ATA_CMD_WRITESECTEXT : ATA_CMD_WRITESECT);
 
   	// Wait for BSY to clear
-	while((temp = ataReadStatusReg(chn)) & ATA_SR_BSY);
+	{
+		int status = ataWaitNotBusy(chn);
+		if(status < 0)
+			return 1;
+		temp = status;
+	}
 	
 	// If the error bit was set, fail.
 	if(temp & ATA_SR_ERR) {
 		return 1;
 	}
 	// Wait for drive to request data transfer
-	while(!(ataReadStatusReg(chn) & ATA_SR_DRQ));
+	if(ataWaitDRQ(chn) < 0)
+		return 1;
 
 	// Write data to the drive
 	if(_ideexi_version < IDE_EXI_V3) {
@@ -441,7 +496,8 @@ int _ataWriteSector(int chn, u64 lba, u32 *Buffer)
 	}
 	
 	// Wait for the write to finish
-	while(ataReadStatusReg(chn) & ATA_SR_BSY);
+	if(ataWaitNotBusy(chn) < 0)
+		return 1;
 	
 	temp = ataReadStatusReg(chn);
 	// If the error bit was set, fail.

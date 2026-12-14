@@ -24,5 +24,5 @@ typedef struct {
 
 int inflate_init(PKZIPHEADER* pkzip);
 
-int inflate_chunk(void* dst, void* src, int length);
+int inflate_chunk(void* dst, int dst_capacity, void* src, int length);
 #endif

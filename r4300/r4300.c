@@ -1570,7 +1570,7 @@ void init_blocks()
    actual=temp_block;
    init_block(temp_block);
 #ifdef PPC_DYNAREC
-	PC = malloc(sizeof(precomp_instr));
+	if (!PC) PC = malloc(sizeof(precomp_instr));
 #else
    PC=actual->block+(0x40/4);
 #endif
@@ -1585,6 +1585,10 @@ static int cpu_inited;
 void go()
 {
 	stop = 0;
+#ifdef PPC_DYNAREC
+	// The cached interpreter is not available in dynarec builds
+	if (!dynacore) dynacore = 1;
+#endif
 
    if (!dynacore)
      {
@@ -1940,6 +1944,11 @@ void cpu_deinit(void){
 		}
 	}
    // tehpola: modified condition from !dynacore && interpcore
+#ifdef PPC_DYNAREC
+   // PC is always a standalone allocation in dynarec builds
+   free(PC); PC = NULL;
+#else
    if (dynacore) { free(PC); PC = NULL; }
+#endif
 }
 

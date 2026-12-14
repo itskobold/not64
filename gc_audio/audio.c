@@ -31,6 +31,13 @@
 AUDIO_INFO AudioInfo;
 extern float VILimit;
 #define DEFAULT_FREQUENCY 33600
+#define MIN_FREQUENCY 4000
+#define MAX_FREQUENCY 96000
+#ifdef USE_EXPANSION
+#define AI_RDRAM_SIZE 0x800000
+#else
+#define AI_RDRAM_SIZE 0x400000
+#endif
 #define BUFFER_SIZE (DSP_STREAMBUFFER_SIZE * 64)
 static char buffer[BUFFER_SIZE];
 static const char *end_ptr = buffer + BUFFER_SIZE;
@@ -64,19 +71,24 @@ static void reset_buffer(void)
 
 EXPORT void CALL AiDacrateChanged(int SystemType)
 {
+	// Only the low 14 bits of the register exist
+	unsigned int dacrate = (*AudioInfo.AI_DACRATE_REG & 0x3FFF) + 1;
+
 	switch (SystemType) {
 		case SYSTEM_NTSC:
-			freq = 48681812 / (*AudioInfo.AI_DACRATE_REG + 1);
+			freq = 48681812 / dacrate;
 			break;
 		case SYSTEM_PAL:
-			freq = 49656530 / (*AudioInfo.AI_DACRATE_REG + 1);
+			freq = 49656530 / dacrate;
 			break;
 		case SYSTEM_MPAL:
-			freq = 48628316 / (*AudioInfo.AI_DACRATE_REG + 1);
+			freq = 48628316 / dacrate;
 			break;
 		default:
 			freq = DEFAULT_FREQUENCY;
 	}
+	if (freq < MIN_FREQUENCY) freq = MIN_FREQUENCY;
+	if (freq > MAX_FREQUENCY) freq = MAX_FREQUENCY;
 	
 	AESND_SetVoiceFrequency(voice, freq);
 }
@@ -86,12 +98,18 @@ EXPORT void CALL AiLenChanged(void)
 	if (audioEnabled) {
 		uint32_t level = IRQ_Disable();
 		
-		char *stream = AudioInfo.RDRAM + (*AudioInfo.AI_DRAM_ADDR_REG & 0xFFFFFF);
-		int length = *AudioInfo.AI_LEN_REG;
+		// Mask like the hardware does, and stay inside RDRAM
+		unsigned int addr = *AudioInfo.AI_DRAM_ADDR_REG & 0xFFFFF8;
+		unsigned int length = *AudioInfo.AI_LEN_REG & 0x3FFF8;
+		if (addr >= AI_RDRAM_SIZE)
+			length = 0;
+		else if (length > AI_RDRAM_SIZE - addr)
+			length = AI_RDRAM_SIZE - addr;
+		char *stream = AudioInfo.RDRAM + addr;
 		
-		if (buffered + length < BUFFER_SIZE) {
+		if (length > 0 && buffered + (int)length < BUFFER_SIZE) {
 			do {
-				int size = MIN(end_ptr - write_ptr, length);
+				unsigned int size = MIN((unsigned int)(end_ptr - write_ptr), length);
 				memcpy(write_ptr, stream, size);
 				stream += size;
 				length -= size;

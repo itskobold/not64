@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include "winlnxdefs.h"
 #include <ogc/timesupp.h>
+#include <ogc/lwp_watchdog.h>
 #include "rom.h"
 #include "timers.h"
 #include "../r4300/r4300.h"
@@ -60,14 +61,20 @@ void InitTimer(void) {
 extern int stop;
 extern unsigned int usleep(unsigned int us);
 
+// Microseconds from the 64-bit time base. The 32-bit gettick() counter wraps
+// in about a minute, and its microsecond value wraps at a value that is not
+// 2^32, so differences across the wrap were wrong.
+static inline u64 now_us(void) {
+	return ticks_to_microsecs(gettime());
+}
+
 void new_frame(void) {
-	DWORD CurrentFPSTime;
-	static DWORD LastFPSTime;
-	static DWORD CounterTime;
+	u64 CurrentFPSTime;
+	static u64 CounterTime;
 	static int Fps_Counter=0;
 	
 	if (stop) {
-		CounterTime = ticks_to_microsecs(gettick());
+		CounterTime = now_us();
 		Fps_Counter = 0;
 		return;
 	}
@@ -76,33 +83,31 @@ void new_frame(void) {
 	Fps_Counter++;
 	Timers.frameDrawn = 1;
 	
-	CurrentFPSTime = ticks_to_microsecs(gettick());
+	CurrentFPSTime = now_us();
 	
 	if (CounterTime > CurrentFPSTime) {
-		CounterTime = ticks_to_microsecs(gettick());
+		CounterTime = CurrentFPSTime;
 		Fps_Counter = 0;
 	}
-	else if (CurrentFPSTime - CounterTime >= 500000.0 ) {
-		Timers.fps = (float) (Fps_Counter * 1000000.0 / (CurrentFPSTime - CounterTime));
-		CounterTime = ticks_to_microsecs(gettick());
+	else if (CurrentFPSTime - CounterTime >= 500000) {
+		Timers.fps = (float) (Fps_Counter * 1000000.0 / (double)(CurrentFPSTime - CounterTime));
+		CounterTime = CurrentFPSTime;
 		Fps_Counter = 0;
 	}
-
-	LastFPSTime = CurrentFPSTime;
 }
 
 void new_vi(void) {
-	DWORD Dif;
-	DWORD CurrentFPSTime;
-	static DWORD LastFPSTime = 0;
-	static DWORD CounterTime = 0;
-	static DWORD CalculatedTime;
+	u64 Dif;
+	u64 CurrentFPSTime;
+	static u64 LastFPSTime = 0;
+	static u64 CounterTime = 0;
+	u64 CalculatedTime;
 	static int VI_Counter = 0;
 	static int VI_WaitCounter = 0;
-	long time;
+	s64 time;
 
 	if (stop) {
-		CounterTime = ticks_to_microsecs(gettick());
+		CounterTime = now_us();
 		VI_Counter = 0;
 		return;
 	}
@@ -111,7 +116,7 @@ void new_vi(void) {
 //	if ( (!Config.showVIS) && (!Config.limitFps) ) return;
 	VI_Counter++;
 
-	CurrentFPSTime = ticks_to_microsecs(gettick());
+	CurrentFPSTime = now_us();
 
 	Dif = CurrentFPSTime - LastFPSTime;
 	if (Timers.limitVIs) {
@@ -121,28 +126,26 @@ void new_vi(void) {
 		{
 			if (Dif <  (double) VILimitMicroseconds * (VI_WaitCounter + 1) )
 			{
-				CalculatedTime = CounterTime + (double)VILimitMicroseconds * (double)VI_Counter;
-				time = (int)(CalculatedTime - CurrentFPSTime);
+				CalculatedTime = CounterTime + (u64)((double)VILimitMicroseconds * (double)VI_Counter);
+				time = (s64)(CalculatedTime - CurrentFPSTime);
 				if (time>0&&time<1000000) {
-					usleep(time);
+					usleep((unsigned int)time);
+					// Only account for time actually slept
+					CurrentFPSTime = CurrentFPSTime + time;
 				}
-				CurrentFPSTime = CurrentFPSTime + time;
 			}
 			Timers.frameDrawn = 0;
 			VI_WaitCounter = 0;
 		}
 	}
 
-//	DWORD diff_millisecs = ticks_to_millisecs(diff_ticks(CounterTime,CurrentFPSTime));
 	if (CounterTime > CurrentFPSTime) {
-		CounterTime = ticks_to_microsecs(gettick());
+		CounterTime = now_us();
 		VI_Counter = 0 ;
 	}
-	else if (CurrentFPSTime - CounterTime >= 500000.0 ) {
-		Timers.vis = (float) (VI_Counter * 1000000.0 / (CurrentFPSTime - CounterTime));
-//		sprintf(txtbuffer,"Timer.VIs: Current = %dus; Last = %dus; diff_ms = %d; FPS_count = %d", CurrentFPSTime, CounterTime, diff_millisecs, VI_Counter);
-//		DEBUG_print(txtbuffer,0);
-		CounterTime = ticks_to_microsecs(gettick());
+	else if (CurrentFPSTime - CounterTime >= 500000) {
+		Timers.vis = (float) (VI_Counter * 1000000.0 / (double)(CurrentFPSTime - CounterTime));
+		CounterTime = now_us();
 		VI_Counter = 0 ;
 	}
 

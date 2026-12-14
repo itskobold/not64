@@ -33,6 +33,8 @@
 #include "F3DCBFD.h"
 #include "Types.h"
 #include "Debug.h"
+#include "N64.h"
+#include <string.h>
 #ifndef __LINUX__
 # include "Resource.h"
 #else // !__LINUX__
@@ -374,7 +376,13 @@ MicrocodeInfo *GBI_DetectMicrocode( u32 uc_start, u32 uc_dstart, u16 uc_dsize )
 	current->type = F3D;
 
 	// See if we can identify it by CRC
-	uc_crc = crc32( 0, &RDRAM[uc_start & 0x1FFFFFFF], 4096 );
+	u32 uc_code = uc_start & 0x1FFFFFFF;
+	if (uc_code + 4096 <= RDRAMSize)
+		uc_crc = crc32( 0, &RDRAM[uc_code], 4096 );
+	else if (uc_code < RDRAMSize)
+		uc_crc = crc32( 0, &RDRAM[uc_code], RDRAMSize - uc_code );
+	else
+		uc_crc = 0;
 #if 0 //def __GX__
 	sprintf(txtbuffer,"GBI:uc_crc: %x", uc_crc);
 	DEBUG_print(txtbuffer,3); 
@@ -389,20 +397,31 @@ MicrocodeInfo *GBI_DetectMicrocode( u32 uc_start, u32 uc_dstart, u16 uc_dsize )
 	}
 
 	// See if we can identify it by text
-	char uc_data[uc_dsize];
+	// (at most 4 KB, from inside RDRAM, into a static buffer)
+	static char uc_data[0x1000];
+	u32 uc_data_addr = uc_dstart & 0x1FFFFFFF;
+	u32 uc_data_size = (uc_dsize < sizeof( uc_data )) ? uc_dsize : sizeof( uc_data );
+	if (uc_data_addr >= RDRAMSize)
+		uc_data_size = 0;
+	else if (uc_data_addr + uc_data_size > RDRAMSize)
+		uc_data_size = RDRAMSize - uc_data_addr;
+	uc_data_size &= ~3;
 #ifndef _BIG_ENDIAN
-	UnswapCopy( &RDRAM[uc_dstart & 0x1FFFFFFF], uc_data, uc_dsize );
+	UnswapCopy( &RDRAM[uc_data_addr], uc_data, uc_data_size );
 #else // !_BIG_ENDIAN
-	memcpy( uc_data, &RDRAM[uc_dstart & 0x1FFFFFFF], uc_dsize );
+	memcpy( uc_data, &RDRAM[uc_data_addr], uc_data_size );
 #endif
+	memset( uc_str, 0, sizeof( uc_str ) );
 	strcpy( uc_str, "Not Found" );
 
-	for (u32 i = 0; i < uc_dsize; i++)
+	for (u32 i = 0; i + 2 < uc_data_size; i++)
 	{
 		if ((uc_data[i] == 'R') && (uc_data[i+1] == 'S') && (uc_data[i+2] == 'P'))
 		{
 			u32 j = 0;
-			while (uc_data[i+j] > 0x0A)
+			memset( uc_str, 0, sizeof( uc_str ) );
+			while ((j < sizeof( uc_str ) - 1) && (i + j < uc_data_size) &&
+			       ((unsigned char)uc_data[i+j] > 0x0A))
 			{
 				uc_str[j] = uc_data[i+j];
 				j++;

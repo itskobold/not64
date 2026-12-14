@@ -58,6 +58,24 @@ enum {
     TASK_YIELD_DATA_SIZE    = 0xffc
 };
 
+/* RDRAM is 8 MB with the expansion pak, 4 MB otherwise */
+#ifdef USE_EXPANSION
+#define HLE_DRAM_SIZE 0x800000
+#else
+#define HLE_DRAM_SIZE 0x400000
+#endif
+#define HLE_DRAM_MASK (HLE_DRAM_SIZE - 1)
+#define HLE_DMEM_MASK 0xfff
+
+/* Offset of a count-byte span of RDRAM at address, kept inside rdram[] */
+static inline uint32_t dram_clamp(uint32_t address, size_t count)
+{
+    address &= HLE_DRAM_MASK;
+    if (count > HLE_DRAM_SIZE) count = HLE_DRAM_SIZE;
+    if (address + count > HLE_DRAM_SIZE) address = HLE_DRAM_SIZE - count;
+    return address;
+}
+
 static inline unsigned int align(unsigned int x, unsigned amount)
 {
     --amount;
@@ -81,12 +99,12 @@ static inline uint32_t* u32(const unsigned char* buffer, unsigned address)
     return (uint32_t*)(buffer + address);
 }
 
-void load_u8 (uint8_t*  dst, const unsigned char* buffer, unsigned address, size_t count);
-void load_u16(uint16_t* dst, const unsigned char* buffer, unsigned address, size_t count);
-void load_u32(uint32_t* dst, const unsigned char* buffer, unsigned address, size_t count);
-void store_u8 (unsigned char* buffer, unsigned address, const uint8_t*  src, size_t count);
-void store_u16(unsigned char* buffer, unsigned address, const uint16_t* src, size_t count);
-void store_u32(unsigned char* buffer, unsigned address, const uint32_t* src, size_t count);
+void load_u8 (uint8_t*  dst, const unsigned char* buffer, unsigned address, size_t count, unsigned mask);
+void load_u16(uint16_t* dst, const unsigned char* buffer, unsigned address, size_t count, unsigned mask);
+void load_u32(uint32_t* dst, const unsigned char* buffer, unsigned address, size_t count, unsigned mask);
+void store_u8 (unsigned char* buffer, unsigned address, const uint8_t*  src, size_t count, unsigned mask);
+void store_u16(unsigned char* buffer, unsigned address, const uint16_t* src, size_t count, unsigned mask);
+void store_u32(unsigned char* buffer, unsigned address, const uint32_t* src, size_t count, unsigned mask);
 
 
 /* convenient functions for DMEM access */
@@ -107,78 +125,78 @@ static inline uint32_t* dmem_u32(struct hle_t* hle, uint16_t address)
 
 static inline void dmem_load_u8(struct hle_t* hle, uint8_t* dst, uint16_t address, size_t count)
 {
-    load_u8(dst, hle->dmem, address & 0xfff, count);
+    load_u8(dst, hle->dmem, address & 0xfff, count, HLE_DMEM_MASK);
 }
 
 static inline void dmem_load_u16(struct hle_t* hle, uint16_t* dst, uint16_t address, size_t count)
 {
-    load_u16(dst, hle->dmem, address & 0xfff, count);
+    load_u16(dst, hle->dmem, address & 0xfff, count, HLE_DMEM_MASK);
 }
 
 static inline void dmem_load_u32(struct hle_t* hle, uint32_t* dst, uint16_t address, size_t count)
 {
-    load_u32(dst, hle->dmem, address & 0xfff, count);
+    load_u32(dst, hle->dmem, address & 0xfff, count, HLE_DMEM_MASK);
 }
 
 static inline void dmem_store_u8(struct hle_t* hle, const uint8_t* src, uint16_t address, size_t count)
 {
-    store_u8(hle->dmem, address & 0xfff, src, count);
+    store_u8(hle->dmem, address & 0xfff, src, count, HLE_DMEM_MASK);
 }
 
 static inline void dmem_store_u16(struct hle_t* hle, const uint16_t* src, uint16_t address, size_t count)
 {
-    store_u16(hle->dmem, address & 0xfff, src, count);
+    store_u16(hle->dmem, address & 0xfff, src, count, HLE_DMEM_MASK);
 }
 
 static inline void dmem_store_u32(struct hle_t* hle, const uint32_t* src, uint16_t address, size_t count)
 {
-    store_u32(hle->dmem, address & 0xfff, src, count);
+    store_u32(hle->dmem, address & 0xfff, src, count, HLE_DMEM_MASK);
 }
 
 /* convenient functions DRAM access */
 static inline uint8_t* dram_u8(struct hle_t* hle, uint32_t address)
 {
-    return u8(hle->dram, address & 0xffffff);
+    return u8(hle->dram, address & HLE_DRAM_MASK);
 }
 
 static inline uint16_t* dram_u16(struct hle_t* hle, uint32_t address)
 {
-    return u16(hle->dram, address & 0xffffff);
+    return u16(hle->dram, address & HLE_DRAM_MASK);
 }
 
 static inline uint32_t* dram_u32(struct hle_t* hle, uint32_t address)
 {
-    return u32(hle->dram, address & 0xffffff);
+    return u32(hle->dram, address & HLE_DRAM_MASK);
 }
 
 static inline void dram_load_u8(struct hle_t* hle, uint8_t* dst, uint32_t address, size_t count)
 {
-    load_u8(dst, hle->dram, address & 0xffffff, count);
+    load_u8(dst, hle->dram, address & HLE_DRAM_MASK, count, HLE_DRAM_MASK);
 }
 
 static inline void dram_load_u16(struct hle_t* hle, uint16_t* dst, uint32_t address, size_t count)
 {
-    load_u16(dst, hle->dram, address & 0xffffff, count);
+    load_u16(dst, hle->dram, address & HLE_DRAM_MASK, count, HLE_DRAM_MASK);
 }
 
 static inline void dram_load_u32(struct hle_t* hle, uint32_t* dst, uint32_t address, size_t count)
 {
-    load_u32(dst, hle->dram, address & 0xffffff, count);
+    load_u32(dst, hle->dram, address & HLE_DRAM_MASK, count, HLE_DRAM_MASK);
 }
 
 static inline void dram_store_u8(struct hle_t* hle, const uint8_t* src, uint32_t address, size_t count)
 {
-    store_u8(hle->dram, address & 0xffffff, src, count);
+    store_u8(hle->dram, address & HLE_DRAM_MASK, src, count, HLE_DRAM_MASK);
 }
 
 static inline void dram_store_u16(struct hle_t* hle, const uint16_t* src, uint32_t address, size_t count)
 {
-    store_u16(hle->dram, address & 0xffffff, src, count);
+    store_u16(hle->dram, address & HLE_DRAM_MASK, src, count, HLE_DRAM_MASK);
 }
 
 static inline void dram_store_u32(struct hle_t* hle, const uint32_t* src, uint32_t address, size_t count)
 {
-    store_u32(hle->dram, address & 0xffffff, src, count);
+    store_u32(hle->dram, address & HLE_DRAM_MASK, src, count, HLE_DRAM_MASK);
 }
 
 #endif

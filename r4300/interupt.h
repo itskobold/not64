@@ -43,8 +43,8 @@ void add_interupt_event_count(int type, unsigned long count);
 void add_interupt_event(int type, unsigned long delay);
 unsigned long get_event(int type);
 
-int save_eventqueue_infos(char *buf);
-void load_eventqueue_infos(char *buf);
+int save_eventqueue_infos(char *buf, int size);
+void load_eventqueue_infos(char *buf, int len);
 
 #define VI_INT      0x001
 #define COMPARE_INT 0x002

@@ -414,7 +414,7 @@ void gDPSetColorImage( u32 format, u32 size, u32 width, u32 address )
 	gDP.colorImage.format = format;
 	gDP.colorImage.size = size;
 	gDP.colorImage.width = width;
-	gDP.colorImage.address = RSP_SegmentToPhysical( address );
+	gDP.colorImage.address = address; // already converted above
 
 #ifdef DEBUG
 	DebugMsg( DEBUG_HIGH | DEBUG_HANDLED, "gDPSetColorImage( %s, %s, %i, 0x%08X );\n",
@@ -641,7 +641,7 @@ void gDPLoadTile( u32 tile, u32 uls, u32 ult, u32 lrs, u32 lrt )
 	{
 		FrameBuffer *buffer;
 		if (((buffer = FrameBuffer_FindBuffer( address )) != NULL) &&
-			((*(u32*)&RDRAM[buffer->startAddress] & 0xFFFEFFFE) == (buffer->startAddress & 0xFFFEFFFE)))
+			FrameBuffer_HasMarker( buffer ))
 		{
 			gDP.loadTile->frameBuffer = buffer;
 #ifdef __GX__
@@ -682,6 +682,7 @@ void gDPLoadTile( u32 tile, u32 uls, u32 ult, u32 lrs, u32 lrt )
  		dest += line;
 	}
 
+	TMEM_UpdateMirror();
 	gDP.textureMode = TEXTUREMODE_NORMAL;
 	gDP.loadType = LOADTYPE_TILE;
 	gDP.changed |= CHANGED_TMEM;
@@ -717,7 +718,7 @@ void gDPLoadBlock( u32 tile, u32 uls, u32 ult, u32 lrs, u32 dxt )
 	{
 		FrameBuffer *buffer;
 		if (((buffer = FrameBuffer_FindBuffer( address )) != NULL) &&
-			((*(u32*)&RDRAM[buffer->startAddress] & 0xFFFEFFFE) == (buffer->startAddress & 0xFFFEFFFE)))
+			FrameBuffer_HasMarker( buffer ))
 		{
 			gDP.loadTile->frameBuffer = buffer;
 #ifdef __GX__
@@ -766,6 +767,7 @@ void gDPLoadBlock( u32 tile, u32 uls, u32 ult, u32 lrs, u32 dxt )
 		memcpy( dest, src, bytes );
 #endif // _BIG_ENDIAN
 
+	TMEM_UpdateMirror();
 	gDP.textureMode = TEXTUREMODE_NORMAL;
 	gDP.loadType = LOADTYPE_BLOCK;
 	gDP.changed |= CHANGED_TMEM;
@@ -780,13 +782,25 @@ void gDPLoadTLUT( u32 tile, u32 uls, u32 ult, u32 lrs, u32 lrt )
 {
 	gDPSetTileSize( tile, uls, ult, lrs, lrt );
 
-    u16 count = (gDP.tiles[tile].lrs - gDP.tiles[tile].uls + 1) * (gDP.tiles[tile].lrt - gDP.tiles[tile].ult + 1);
-	u32	address = gDP.textureImage.address + gDP.tiles[tile].ult * gDP.textureImage.bpl + (gDP.tiles[tile].uls << gDP.textureImage.size >> 1);
+	if ((gDP.tiles[tile].lrs < gDP.tiles[tile].uls) || (gDP.tiles[tile].lrt < gDP.tiles[tile].ult))
+		return;
 
-	u64 *dest = &TMEM[gDP.tiles[tile].tmem];
+	u32 count = (gDP.tiles[tile].lrs - gDP.tiles[tile].uls + 1) * (gDP.tiles[tile].lrt - gDP.tiles[tile].ult + 1);
+	u32	address = gDP.textureImage.address + gDP.tiles[tile].ult * gDP.textureImage.bpl + (gDP.tiles[tile].uls << gDP.textureImage.size >> 1);
+	u32 tmem = gDP.tiles[tile].tmem & 0x1FF;
+
+	// A palette is at most 256 entries, and must fit in TMEM and in RDRAM
+	if (count > 256) count = 256;
+	if (count > 512 - tmem) count = 512 - tmem;
+	if (address >= RDRAMSize)
+		return;
+	if (address + count * 2 > RDRAMSize)
+		count = (RDRAMSize - address) / 2;
+
+	u64 *dest = &TMEM[tmem];
 	u16 *src = (u16*)&RDRAM[address];
 
-	int i = 0;
+	u32 i = 0;
 	while (i < count)
 	{
 		for (u16 j = 0; (j < 16) && (i < count); j++, i++)
@@ -799,6 +813,7 @@ void gDPLoadTLUT( u32 tile, u32 uls, u32 ult, u32 lrs, u32 lrt )
 		}
 	}
 
+	TMEM_UpdateMirror();
 	gDP.changed |= CHANGED_TMEM;
 
 #ifdef DEBUG

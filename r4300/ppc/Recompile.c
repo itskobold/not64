@@ -55,8 +55,35 @@ static unsigned int current_jump;
 static PowerPC_instr** code_addr;
 static unsigned char isJmpDst[1024];
 
-static PowerPC_instr code_buffer[1024*32];
+#define CODE_BUFFER_SIZE (1024*32)
+static PowerPC_instr code_buffer[CODE_BUFFER_SIZE];
 static PowerPC_instr* code_addr_buffer[1024];
+// Set when code_buffer or jump_table would overflow: the function is then
+//   recompiled with fewer MIPS instructions
+static int code_overflow;
+// Instructions that ran out of host registers: they go through the interpreter
+#define MAX_FORCED_INTERP 16
+static unsigned int forced_interp_pc[MAX_FORCED_INTERP];
+static int num_forced_interp;
+static int regs_exhausted;
+static unsigned int regs_exhausted_pc;
+
+unsigned int get_src_pc(void);
+
+void regcache_exhausted(void){
+	if(!regs_exhausted){
+		regs_exhausted = 1;
+		regs_exhausted_pc = get_src_pc();
+	}
+	code_overflow = 1;
+}
+
+int must_interpret(unsigned int pc){
+	int i;
+	for(i=0; i<num_forced_interp; ++i)
+		if(forced_interp_pc[i] == pc) return 1;
+	return 0;
+}
 
 PowerPC_func* current_func;
 static struct func_list {
@@ -69,6 +96,21 @@ static void pass2(PowerPC_block* ppc_block);
 //static void genRecompileBlock(PowerPC_block*);
 static void genJumpPad(void);
 void invalidate_block(PowerPC_block* ppc_block);
+
+// Whether instr has a delay slot (pass0 treats the same instructions as jumps)
+static int is_branch(MIPS_instr instr){
+	int opcode = MIPS_GET_OPCODE(instr);
+	int func   = MIPS_GET_FUNC(instr);
+	return opcode == MIPS_OPCODE_J     || opcode == MIPS_OPCODE_JAL   ||
+	       opcode == MIPS_OPCODE_BEQ   || opcode == MIPS_OPCODE_BNE   ||
+	       opcode == MIPS_OPCODE_BLEZ  || opcode == MIPS_OPCODE_BGTZ  ||
+	       opcode == MIPS_OPCODE_BEQL  || opcode == MIPS_OPCODE_BNEL  ||
+	       opcode == MIPS_OPCODE_BLEZL || opcode == MIPS_OPCODE_BGTZL ||
+	       opcode == MIPS_OPCODE_B     ||
+	       (opcode == MIPS_OPCODE_R &&
+	        (func == MIPS_FUNC_JR || func == MIPS_FUNC_JALR)) ||
+	       (opcode == MIPS_OPCODE_COP1 && MIPS_GET_RS(instr) == MIPS_FRMT_BC);
+}
 
 MIPS_instr get_next_src(void) { return *(src++); }
 MIPS_instr peek_next_src(void){ return *src;     }
@@ -86,11 +128,19 @@ int has_next_src(void){ return (src_last-src) > 0; }
  int is_j_dst(int i){ return isJmpDst[i + ((get_src_pc()&0xfff)>>2)]; }
 // Returns the MIPS PC
 unsigned int get_src_pc(void){ return addr_first + ((src-1-src_first)<<2); }
-void set_next_dst(PowerPC_instr ppc){ *(dst++) = ppc; ++code_length; }
+void set_next_dst(PowerPC_instr ppc){
+	if(dst >= code_buffer + CODE_BUFFER_SIZE){ code_overflow = 1; return; }
+	*(dst++) = ppc; ++code_length;
+}
 // Adjusts the code_addr for the current instruction to account for flushes
 void reset_code_addr(void){ if(src<=src_last) code_addr[src-1-src_first] = dst; }
 
 int add_jump(int old_jump, int is_j, int is_call){
+	if(current_jump >= MAX_JUMPS){
+		// Reuse the last slot: this compile will be discarded
+		code_overflow = 1;
+		current_jump = MAX_JUMPS-1;
+	}
 	int id = current_jump;
 	jump_node* jump = &jump_table[current_jump++];
 	jump->old_jump  = old_jump;
@@ -103,6 +153,11 @@ int add_jump(int old_jump, int is_j, int is_call){
 }
 
 int add_jump_special(int is_j){
+	if(current_jump >= MAX_JUMPS){
+		// Reuse the last slot: this compile will be discarded
+		code_overflow = 1;
+		current_jump = MAX_JUMPS-1;
+	}
 	int id = current_jump;
 	jump_node* jump = &jump_table[current_jump++];
 	jump->new_jump  = 0;     // This should be filled in when known
@@ -206,9 +261,15 @@ PowerPC_func* recompile_block(PowerPC_block* ppc_block, unsigned int addr){
 		isJmpDst[ (hole->addr&0xfff) >> 2 ] = 1;
 	}
 
+	int retries = 0;
+	num_forced_interp = 0;
+retry:
+	regs_exhausted = 0;
 	src = src_first;
 	dst = code_buffer; // Use buffer to avoid guessing length
+	code_length = 0;
 	current_jump = 0;
+	code_overflow = 0;
 	code_addr = code_addr_buffer;
 	memset(code_addr, 0, addr_last - addr_first);
 
@@ -218,7 +279,7 @@ PowerPC_func* recompile_block(PowerPC_block* ppc_block, unsigned int addr){
 	//   we will need a jump pad so that execution will continue after it
 	need_pad |= isJmpDst[src_last-1-ppc_block->mips_code];
 
-	while(has_next_src()){
+	while(has_next_src() && !code_overflow){
 		unsigned int offset = src - ppc_block->mips_code;
 
 		if(isJmpDst[offset]){
@@ -234,6 +295,26 @@ PowerPC_func* recompile_block(PowerPC_block* ppc_block, unsigned int addr){
 	// In case we couldn't compile the whole function, use a pad
 	if(need_pad)
 		genJumpPad();
+
+	if(regs_exhausted && retries++ < 8 && num_forced_interp < MAX_FORCED_INTERP){
+		// An instruction needed more host registers than exist
+		forced_interp_pc[num_forced_interp++] = regs_exhausted_pc;
+		goto retry;
+	} else if(code_overflow && retries++ < 8){
+		// Too much PowerPC code (or too many jumps) for the buffers:
+		//   compile only the first half of what fit, and pad to the rest
+		int n = (src - src_first) / 2;
+		if(n < 1) n = 1;
+		// Never separate a branch from its delay slot
+		if(n < src_last - src_first && is_branch(src_first[n-1])) ++n;
+		if(n < src_last - src_first){
+			src_last  = src_first + n;
+			addr_last = addr_first + (n << 2);
+			func->end_addr = addr_last;
+		}
+		need_pad = 1;
+		goto retry;
+	}
 
 	// Allocate the func buffers and copy the code
 	if(!func->code){
@@ -536,6 +617,14 @@ void invalidate_block(PowerPC_block* ppc_block){
 	ppc_block->funcs = free_tree(ppc_block->funcs);
 	// Now that we've handled the invalidation, reinit ourselves
 	init_block(ppc_block);
+}
+
+// Records a function freed outside of recompile_block (e.g. cache eviction)
+void mark_func_freed(PowerPC_func* func){
+	struct func_list* freed = malloc(sizeof(struct func_list));
+	if(!freed) return;
+	freed->func = func, freed->next = freed_funcs;
+	freed_funcs = freed;
 }
 
 int func_was_freed(PowerPC_func* func){

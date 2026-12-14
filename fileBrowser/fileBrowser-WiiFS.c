@@ -114,7 +114,7 @@ int fileBrowser_WiiFS_readDir(fileBrowser_file* file, fileBrowser_file** dir){
 	*dir = malloc( numDirents * sizeof(fileBrowser_file) );
 	int i; char* dirent = &dirents[0];
 	for(i=0; i<numDirents; ++i){
-		sprintf((*dir)[i].name, "%s/%s", name, dirent);
+		snprintf((*dir)[i].name, FILE_BROWSER_MAX_PATH_LEN, "%s/%s", name, dirent);
 		// Collect info about this file
 		int fd = ISFS_Open( getAlignedName((*dir)[i].name), 1 );
 		if(fd >= 0){

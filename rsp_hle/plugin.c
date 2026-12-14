@@ -158,4 +158,5 @@ EXPORT void CALL InitiateRSP(RSP_INFO Rsp_Info, unsigned int* UNUSED(CycleCount)
 EXPORT void CALL RomClosed(void)
 {
     g_hle.cached_ucodes.count = 0;
+    g_hle.cached_ucodes.next = 0;
 }

@@ -61,10 +61,12 @@ void TLBCache_deinit(void){
 }
 
 static inline int calc_block_addr(unsigned int page){
+  page &= 0xFFFFF; // 4 GB / 4 KB pages: never address outside the cache window
   return ((page - (page % CACHED_TLB_ENTRIES)) * 4);
 }
 
 static inline int calc_index(unsigned int page){
+  page &= 0xFFFFF;
   return page % CACHED_TLB_ENTRIES;
 }
 
@@ -108,20 +110,27 @@ void TLBCache_set_w(unsigned int page, unsigned int val){
   TLBCache_set(TLB_W_TYPE, page, val);
 }
 
-void TLBCache_dump_w(gzFile *f) {
-  int i = 0;
+// Savestate format: number of mapped pages, then (page, value) pairs
+static void TLBCache_dump(gzFile *f, int type) {
+  unsigned int i, n = 0;
+  for(i=0;i<0x100000;i++)
+    if(TLBCache_get(type, i)) n++;
+  gzwrite((gzFile)f, &n, 4);
   for(i=0;i<0x100000;i++) {
-    unsigned long val = TLBCache_get_w(i);
-  	gzwrite(f, &val, sizeof(unsigned long));
-	}
+    unsigned int val = TLBCache_get(type, i);
+    if(val) {
+      gzwrite((gzFile)f, &i, 4);
+      gzwrite((gzFile)f, &val, 4);
+    }
+  }
+}
+
+void TLBCache_dump_w(gzFile *f) {
+  TLBCache_dump(f, TLB_W_TYPE);
 }
 
 void TLBCache_dump_r(gzFile *f) {
-  int i = 0;
-  for(i=0;i<0x100000;i++) {
-    unsigned long val = TLBCache_get_r(i);
-  	gzwrite(f, &val, sizeof(unsigned long));
-	}
+  TLBCache_dump(f, TLB_R_TYPE);
 }
 
 //addr == addr of 4kb block of PowerPC_block ptrs to pull out from ARAM

@@ -102,12 +102,19 @@ void alist_process(struct hle_t* hle, const acmd_callback_t abi[], unsigned int 
     uint32_t w1, w2;
     unsigned int acmd;
 
-    const uint32_t *alist = dram_u32(hle, *dmem_u32(hle, TASK_DATA_PTR));
-    const uint32_t *const alist_end = alist + (*dmem_u32(hle, TASK_DATA_SIZE) >> 2);
+    /* Walk the list by RDRAM address (each word masked), one 8-byte command
+     * at a time: an odd or huge size can neither run past RDRAM nor forever */
+    uint32_t ptr = *dmem_u32(hle, TASK_DATA_PTR) & ~3;
+    uint32_t size = *dmem_u32(hle, TASK_DATA_SIZE);
+    uint32_t n;
 
-    while (alist != alist_end) {
-        w1 = *(alist++);
-        w2 = *(alist++);
+    if (size > HLE_DRAM_SIZE)
+        size = HLE_DRAM_SIZE;
+
+    for (n = size >> 3; n != 0; --n) {
+        w1 = *dram_u32(hle, ptr);
+        w2 = *dram_u32(hle, ptr + 4);
+        ptr += 8;
 
         acmd = (w1 >> 24) & 0x7f;
 
@@ -152,13 +159,47 @@ void alist_clear(struct hle_t* hle, uint16_t dmem, uint16_t count)
     }
 }
 
+/* RSP DMA between DMEM and RDRAM: DMEM wraps at 4 KB and RDRAM at its size */
+static void alist_dma(struct hle_t* hle, uint16_t dmem, uint32_t address, uint32_t count, int to_dram)
+{
+    uint32_t mem  = dmem & 0xfff;
+    uint32_t dram = address & HLE_DRAM_MASK;
+
+    while (count != 0) {
+        uint32_t n = count;
+        if (n > 0x1000 - mem) n = 0x1000 - mem;
+        if (n > HLE_DRAM_SIZE - dram) n = HLE_DRAM_SIZE - dram;
+        if (to_dram)
+            memcpy(hle->dram + dram, hle->alist_buffer + mem, n);
+        else
+            memcpy(hle->alist_buffer + mem, hle->dram + dram, n);
+        count -= n;
+        mem  = (mem + n) & 0xfff;
+        dram = (dram + n) & HLE_DRAM_MASK;
+    }
+}
+
+/* Copy n bytes inside DMEM, wrapping both sides at 4 KB */
+static void alist_copy_bytes(struct hle_t* hle, uint16_t dmemo, uint16_t dmemi, uint32_t n)
+{
+    while (n != 0) {
+        uint32_t o = dmemo & 0xfff, i = dmemi & 0xfff;
+        uint32_t c = n;
+        if (c > 0x1000 - o) c = 0x1000 - o;
+        if (c > 0x1000 - i) c = 0x1000 - i;
+        memmove(hle->alist_buffer + o, hle->alist_buffer + i, c);
+        n -= c;
+        dmemo += c;
+        dmemi += c;
+    }
+}
+
 void alist_load(struct hle_t* hle, uint16_t dmem, uint32_t address, uint16_t count)
 {
     /* enforce DMA alignment constraints */
     dmem    &= ~3;
     address &= ~7;
-    count = align(count, 8);
-    memcpy(hle->alist_buffer + dmem, hle->dram + address, count);
+    alist_dma(hle, dmem, address, align(count, 8), 0);
 }
 
 void alist_save(struct hle_t* hle, uint16_t dmem, uint32_t address, uint16_t count)
@@ -166,8 +207,7 @@ void alist_save(struct hle_t* hle, uint16_t dmem, uint32_t address, uint16_t cou
     /* enforce DMA alignment constraints */
     dmem    &= ~3;
     address &= ~7;
-    count = align(count, 8);
-    memcpy(hle->dram + address, hle->alist_buffer + dmem, count);
+    alist_dma(hle, dmem, address, align(count, 8), 1);
 }
 
 void alist_move(struct hle_t* hle, uint16_t dmemo, uint16_t dmemi, uint16_t count)
@@ -191,11 +231,14 @@ void alist_copy_every_other_sample(struct hle_t* hle, uint16_t dmemo, uint16_t d
 void alist_repeat64(struct hle_t* hle, uint16_t dmemo, uint16_t dmemi, uint8_t count)
 {
     uint16_t buffer[64];
+    unsigned i;
 
-    memcpy(buffer, hle->alist_buffer + dmemi, 128);
+    for (i = 0; i < 128; ++i)
+        ((uint8_t*)buffer)[i] = hle->alist_buffer[(dmemi + i) & 0xfff];
 
     while(count != 0) {
-        memcpy(hle->alist_buffer + dmemo, buffer, 128);
+        for (i = 0; i < 128; ++i)
+            hle->alist_buffer[(dmemo + i) & 0xfff] = ((uint8_t*)buffer)[i];
         dmemo += 128;
         --count;
     }
@@ -211,7 +254,7 @@ void alist_copy_blocks(struct hle_t* hle, uint16_t dmemo, uint16_t dmemi, uint16
 
         do
         {
-            memcpy(hle->alist_buffer + dmemo, hle->alist_buffer + dmemi, 0x20);
+            alist_copy_bytes(hle, dmemo, dmemi, 0x20);
             bytes_left -= 0x20;
 
             dmemi += 0x20;
@@ -282,7 +325,7 @@ void alist_envmix_exp(
     int x, y;
     short save_buffer[40];
 
-    memcpy((uint8_t *)save_buffer, (hle->dram + address), sizeof(save_buffer));
+    memcpy((uint8_t *)save_buffer, (hle->dram + dram_clamp(address, sizeof(save_buffer))), sizeof(save_buffer));
     if (init) {
         ramps[0].value  = (vol[0] << 16);
         ramps[1].value  = (vol[1] << 16);
@@ -354,7 +397,7 @@ void alist_envmix_exp(
     *(int32_t *)(save_buffer + 14) = exp_seq[1];        /* 14-15 */
     *(int32_t *)(save_buffer + 16) = (int32_t)ramps[0].value;    /* 12-13 */
     *(int32_t *)(save_buffer + 18) = (int32_t)ramps[1].value;    /* 14-15 */
-    memcpy(hle->dram + address, (uint8_t *)save_buffer, sizeof(save_buffer));
+    memcpy(hle->dram + dram_clamp(address, sizeof(save_buffer)), (uint8_t *)save_buffer, sizeof(save_buffer));
 }
 
 void alist_envmix_ge(
@@ -382,7 +425,7 @@ void alist_envmix_ge(
     struct ramp_t ramps[2];
     short save_buffer[40];
 
-    memcpy((uint8_t *)save_buffer, (hle->dram + address), 80);
+    memcpy((uint8_t *)save_buffer, (hle->dram + dram_clamp(address, 80)), 80);
     if (init) {
         ramps[0].value  = (vol[0] << 16);
         ramps[1].value  = (vol[1] << 16);
@@ -433,7 +476,7 @@ void alist_envmix_ge(
     /**(int32_t *)(save_buffer + 14);*/                 /* 14-15 */
     *(int32_t *)(save_buffer + 16) = (int32_t)ramps[0].value;    /* 12-13 */
     *(int32_t *)(save_buffer + 18) = (int32_t)ramps[1].value;    /* 14-15 */
-    memcpy(hle->dram + address, (uint8_t *)save_buffer, 80);
+    memcpy(hle->dram + dram_clamp(address, 80), (uint8_t *)save_buffer, 80);
 }
 
 void alist_envmix_lin(
@@ -458,7 +501,7 @@ void alist_envmix_lin(
     int16_t* const wl = (int16_t*)(hle->alist_buffer + dmem_wl);
     int16_t* const wr = (int16_t*)(hle->alist_buffer + dmem_wr);
 
-    memcpy((uint8_t *)save_buffer, hle->dram + address, 80);
+    memcpy((uint8_t *)save_buffer, hle->dram + dram_clamp(address, 80), 80);
     if (init) {
         ramps[0].step   = rate[0] / 8;
         ramps[0].value  = (vol[0] << 16);
@@ -506,7 +549,7 @@ void alist_envmix_lin(
     *(int32_t *)(save_buffer + 10) = (int32_t)ramps[1].step;  /* 10-11 */
     *(int32_t *)(save_buffer + 16) = (int32_t)ramps[0].value; /* 16-17 */
     *(int32_t *)(save_buffer + 18) = (int32_t)ramps[1].value; /* 18-19 */
-    memcpy(hle->dram + address, (uint8_t *)save_buffer, 80);
+    memcpy(hle->dram + dram_clamp(address, 80), (uint8_t *)save_buffer, 80);
 }
 
 void alist_envmix_nead(
@@ -802,10 +845,10 @@ void alist_filter(
     int16_t outbuff[0x3c0];
     int16_t *outp = outbuff;
 
-    int16_t* const lutt6 = (int16_t*)(hle->dram + lut_address[0]);
-    int16_t* const lutt5 = (int16_t*)(hle->dram + lut_address[1]);
+    int16_t* const lutt6 = (int16_t*)(hle->dram + dram_clamp(lut_address[0], 16));
+    int16_t* const lutt5 = (int16_t*)(hle->dram + dram_clamp(lut_address[1], 16));
 
-    int16_t* in1 = (int16_t*)(hle->dram + address);
+    int16_t* in1 = (int16_t*)(hle->dram + dram_clamp(address, 16));
     int16_t* in2 = (int16_t*)(hle->alist_buffer + dmem);
 
 
@@ -902,7 +945,7 @@ void alist_filter(
         outp += 8;
     }
 
-    memcpy(hle->dram + address, in2 - 8, 16);
+    memcpy(hle->dram + dram_clamp(address, 16), in2 - 8, 16);
     memcpy(hle->alist_buffer + dmem, outbuff, count);
 }
 

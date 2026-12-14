@@ -40,6 +40,9 @@ void FrameBuffer_SaveBuffer( u32 address, u16 size, u16 width, u16 height );
 void FrameBuffer_RenderBuffer( u32 address );
 void FrameBuffer_RestoreBuffer( u32 address, u16 size, u16 width );
 void FrameBuffer_RemoveBuffer( u32 address );
+void FrameBuffer_Remove( FrameBuffer *buffer );
+void FrameBuffer_SetMarker( FrameBuffer *buffer );
+bool FrameBuffer_HasMarker( FrameBuffer *buffer );
 FrameBuffer *FrameBuffer_FindBuffer( u32 address );
 void FrameBuffer_ActivateBufferTexture( s16 t, FrameBuffer *buffer );
 #ifdef __GX__

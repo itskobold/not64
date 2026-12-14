@@ -48,6 +48,7 @@ static ucode_func_t try_audio_task_detection(struct hle_t* hle);
 static ucode_func_t try_normal_task_detection(struct hle_t* hle);
 static ucode_func_t non_task_detection(struct hle_t* hle);
 static ucode_func_t task_detection(struct hle_t* hle);
+static void task_done(struct hle_t* hle);
 
 #ifdef ENABLE_TASK_DUMP
 static void dump_binary(struct hle_t* hle, const char *const filename,
@@ -129,14 +130,24 @@ void hle_execute(struct hle_t* hle)
 
     if (!match)
     {
-        info = &cached_ucodes->infos[cached_ucodes->count];
+        ucode_func_t uc_pfunc = task_detection(hle);
+        if (uc_pfunc == NULL) {
+            /* Not recognized: don't cache it, and just end the task */
+            task_done(hle);
+            return;
+        }
+        if (cached_ucodes->count < CACHED_UCODES_MAX_SIZE) {
+            info = &cached_ucodes->infos[cached_ucodes->count++];
+        } else {
+            /* Cache full: reuse the slots in turn */
+            if (cached_ucodes->next < 0 || cached_ucodes->next >= CACHED_UCODES_MAX_SIZE)
+                cached_ucodes->next = 0;
+            info = &cached_ucodes->infos[cached_ucodes->next++];
+        }
         info->uc_start = uc_start;
         info->uc_dstart = uc_dstart;
         info->uc_dsize = uc_dsize;
-        info->uc_pfunc = task_detection(hle);
-        cached_ucodes->count++;
-        assert(cached_ucodes->count <= CACHED_UCODES_MAX_SIZE);
-        assert(info->uc_pfunc != NULL);
+        info->uc_pfunc = uc_pfunc;
     }
 
     info->uc_pfunc(hle);
@@ -326,7 +337,8 @@ static ucode_func_t try_audio_task_detection(struct hle_t* hle)
 static ucode_func_t try_normal_task_detection(struct hle_t* hle)
 {
     unsigned int sum =
-        sum_bytes((void*)dram_u32(hle, *dmem_u32(hle, TASK_UCODE)), min(*dmem_u32(hle, TASK_UCODE_SIZE), 0xf80) >> 1);
+        sum_bytes(hle->dram + dram_clamp(*dmem_u32(hle, TASK_UCODE), min(*dmem_u32(hle, TASK_UCODE_SIZE), 0xf80) >> 1),
+                  min(*dmem_u32(hle, TASK_UCODE_SIZE), 0xf80) >> 1);
 
     switch (sum) {
     /* StoreVe12: found in Zelda Ocarina of Time [misleading task->type == 4] */
@@ -356,7 +368,7 @@ static ucode_func_t try_normal_task_detection(struct hle_t* hle)
     }
 
     /* Resident Evil 2 */
-    sum = sum_bytes((void*)dram_u32(hle, *dmem_u32(hle, TASK_UCODE)), 256);
+    sum = sum_bytes(hle->dram + dram_clamp(*dmem_u32(hle, TASK_UCODE), 256), 256);
     switch (sum) {
 
     case 0x450f:
@@ -370,7 +382,7 @@ static ucode_func_t try_normal_task_detection(struct hle_t* hle)
     }
 
     /* HVQM */
-    sum = sum_bytes((void*)dram_u32(hle, *dmem_u32(hle, TASK_UCODE)), 1488);
+    sum = sum_bytes(hle->dram + dram_clamp(*dmem_u32(hle, TASK_UCODE), 1488), 1488);
     switch (sum) {
     case 0x19495:
         return &hvqm2_decode_sp1_task;

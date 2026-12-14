@@ -74,6 +74,8 @@ void XTLB_refill_exception(unsigned long long int addresse)
 void TLB_refill_exception(unsigned long address, int w)
 {
   int usual_handler = 0, i = 0;
+  // EPC and Cause.BD are frozen while an exception is already in progress
+  int exl = Status & 0x2;
   
   if (!dynacore && w != 2) {
     update_count();
@@ -82,14 +84,8 @@ void TLB_refill_exception(unsigned long address, int w)
   BadVAddr = address;
   Context = (Context & 0xFF80000F) | ((address >> 9) & 0x007FFFF0);
   EntryHi = address & 0xFFFFE000;
-  if (Status & 0x2) { // Test de EXL
+  if (exl) { // Test de EXL
     interp_addr = 0x80000180;
-    if(delay_slot==1 || delay_slot==3) {
-      Cause |= 0x80000000;
-    }
-    else {
-      Cause &= 0x7FFFFFFF;
-    }
   }
   else {
     if (dynacore && w == 2) {
@@ -121,14 +117,16 @@ void TLB_refill_exception(unsigned long address, int w)
     }
   }
   
-  if(delay_slot==1 || delay_slot==3) {
-    Cause |= 0x80000000;
-    EPC-=4;
+  if (!exl) {
+    if(delay_slot==1 || delay_slot==3) {
+      Cause |= 0x80000000;
+      EPC-=4;
+    }
+    else {
+      Cause &= 0x7FFFFFFF;
+    }
+    if (w != 2) EPC -= 4;
   }
-  else {
-    Cause &= 0x7FFFFFFF;
-  }
-  if (w != 2) EPC -= 4;
   
   last_addr = interp_addr;
   
@@ -162,16 +160,19 @@ void coprocessor_unusable_exception()
 void exception_general()
 {
   update_count();
-  Status |= 2;
-   
-  EPC = interp_addr;
 
-  if(delay_slot==1 || delay_slot==3) {
-    Cause |= 0x80000000;
-    EPC-=4;
-  }
-  else {
-    Cause &= 0x7FFFFFFF;
+  // EPC and Cause.BD are only updated when no exception is in progress
+  if (!(Status & 2)) {
+    EPC = interp_addr;
+
+    if(delay_slot==1 || delay_slot==3) {
+      Cause |= 0x80000000;
+      EPC-=4;
+    }
+    else {
+      Cause &= 0x7FFFFFFF;
+    }
+    Status |= 2;
   }
   
   interp_addr = 0x80000180;

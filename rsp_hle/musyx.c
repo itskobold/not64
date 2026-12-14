@@ -926,13 +926,13 @@ static void interleave_stage_v1(struct hle_t* hle, musyx_t *musyx, uint32_t outp
 
     left  = musyx->left;
     right = musyx->right;
-    dst  = dram_u32(hle, output_ptr);
-
     for (i = 0; i < SUBFRAME_SIZE; ++i) {
         uint16_t l = clamp_s16(*(left++)  + base_left);
         uint16_t r = clamp_s16(*(right++) + base_right);
 
-        *(dst++) = (l << 16) | r;
+        /* each word goes through the (masking) accessor */
+        dst = dram_u32(hle, output_ptr + i*4);
+        *dst = (l << 16) | r;
     }
 }
 
@@ -976,11 +976,11 @@ static void interleave_stage_v2(struct hle_t* hle, musyx_t *musyx,
     }
 
     /* interleave L_total and R_total */
-    dst = dram_u32(hle, output_ptr);
     for(i = 0; i < SUBFRAME_SIZE; ++i) {
         uint16_t l = musyx->left[i];
         uint16_t r = musyx->right[i];
-        *(dst++) = (l << 16) | r;
+        dst = dram_u32(hle, output_ptr + i*4);
+        *dst = (l << 16) | r;
     }
 
     /* writeback subframe @ptr_1c */

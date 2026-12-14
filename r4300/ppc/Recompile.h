@@ -93,6 +93,12 @@ int        is_j_out(int branch, int is_aa);
 int        add_jump_special(int is_j);
 void       set_jump_special(int which, int new_jump);
 
+// Register-cache exhaustion: the instruction being compiled is retried
+//   through the interpreter
+void regcache_exhausted(void);
+int  must_interpret(unsigned int pc);
+
+void mark_func_freed(PowerPC_func*);
 int  func_was_freed(PowerPC_func*);
 void clear_freed_funcs(void);
 

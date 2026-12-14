@@ -128,7 +128,13 @@ void TextureCache_ActivateNoise( u32 t );
 void TextureCache_ActivateDummy( u32 t );
 BOOL TextureCache_Verify();
 #ifdef __GX__
-void TextureCache_FreeNextTexture();
+// Frees one texture that is not in use; FALSE when nothing could be freed
+BOOL TextureCache_FreeNextTexture();
+// Allocate GX texture memory for owner, evicting other textures as needed;
+// NULL if the request cannot be satisfied
+u8 *TextureCache_AllocGX( u32 bytes, CachedTexture *owner );
 #endif // __GX__
+// Largest texture side GX can sample
+#define GX_MAX_TEXTURE_SIZE 1024
 
 #endif

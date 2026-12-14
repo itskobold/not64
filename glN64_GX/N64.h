@@ -47,7 +47,9 @@ extern N64Regs REG;
 extern u8 *DMEM;
 extern u8 *IMEM;
 extern u8 *RDRAM;
-extern u64 TMEM[512];
+#define TMEM_SIZE 512
+extern u64 TMEM[TMEM_SIZE * 2];
+void TMEM_UpdateMirror();
 extern u32 RDRAMSize;
 
 #endif

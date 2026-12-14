@@ -46,12 +46,33 @@ static int cacheSize = 0;
 
 #define HEAP_CHILD1(i) ((i<<1)+1)
 #define HEAP_CHILD2(i) ((i<<1)+2)
-#define HEAP_PARENT(i) ((i-1)>>2)
+#define HEAP_PARENT(i) (((i)-1)>>1)
 
 #define INITIAL_HEAP_SIZE (64)
 static unsigned int heapSize = 0;
 static unsigned int maxHeapSize = 0;
 static CacheMetaNode** cacheHeap = NULL;
+
+// Functions that are in use by the caller of an allocation and must not be
+// evicted by release() until the caller is done with them
+#define MAX_PINNED 4
+static PowerPC_func* pinned[MAX_PINNED];
+static int numPinned = 0;
+
+static void pin_func(PowerPC_func* func){
+	if(numPinned < MAX_PINNED) pinned[numPinned++] = func;
+}
+
+static void unpin_funcs(int n){
+	numPinned = n > numPinned ? 0 : numPinned - n;
+}
+
+static int is_pinned(PowerPC_func* func){
+	int i;
+	for(i=0; i<numPinned; ++i)
+		if(pinned[i] == func) return 1;
+	return 0;
+}
 
 static void heapSwap(int i, int j){
 	CacheMetaNode* t = cacheHeap[i];
@@ -200,18 +221,32 @@ static inline void update_lru(PowerPC_func* func){
 static void release(int minNeeded){
 	// Frees alloc'ed blocks so that at least minNeeded bytes are available
 	int toFree = minNeeded * 2; // Free 2x what is needed
+	CacheMetaNode* kept[MAX_PINNED];
+	int numKept = 0;
 	// Restore the heap properties to pop the LRU
 	heapify();
 	// Release nodes' memory until we've freed enough
-	while(toFree > 0 && cacheSize){
+	while(toFree > 0 && heapSize > 0){
 		// Pop the LRU to be freed
 		CacheMetaNode* n = heapPop();
+		// Never evict a function the caller is still using
+		if(is_pinned(n->func) && numKept < MAX_PINNED){
+			kept[numKept++] = n;
+			continue;
+		}
+		// Let the dynarec know this function no longer exists
+		mark_func_freed(n->func);
 		// Free the function it contains
 		free_func(n->func, n->addr);
 		toFree    -= n->size;
 		cacheSize -= n->size;
 		// And the cache node itself
 		free(n);
+	}
+	// Put the pinned functions back
+	while(numKept > 0){
+		heapPush(kept[--numKept]);
+		heapUp(heapSize-1);
 	}
 }
 
@@ -240,13 +275,20 @@ void RecompCache_Alloc(unsigned int size, unsigned int address, PowerPC_func* fu
 }
 
 void RecompCache_Realloc(PowerPC_func* func, unsigned int new_size){
+	// Remove any func links first since the code is about to change:
+	//   nothing may patch the old code once it is freed
+	unlink_func(func);
 	// There should be no need for the code to be preserved
 	__lwp_heap_free(cache, func->code);
+	func->code = NULL;
+	// func must survive the evictions needed to make room for its code
+	pin_func(func);
 	func->code = __lwp_heap_allocate(cache, new_size);
 	while(!func->code){
 		release(new_size);
 		func->code = __lwp_heap_allocate(cache, new_size);
 	}
+	unpin_funcs(1);
 	
 	// Update the size for the cache
 	int i;
@@ -257,9 +299,6 @@ void RecompCache_Realloc(PowerPC_func* func, unsigned int new_size){
 			break;
 		}
 	}
-	
-	// Remove any func links since the code has changed
-	unlink_func(func);
 }
 
 void RecompCache_Free(unsigned int addr){
@@ -269,8 +308,12 @@ void RecompCache_Free(unsigned int addr){
 	for(i=heapSize-1; i>=0; --i){
 		if(cacheHeap[i]->addr == addr){
 			n = cacheHeap[i];
-			// Remove from the heap
+			// Remove from the heap, keeping the moved element in order
 			heapSwap(i, --heapSize);
+			if(i < heapSize){
+				heapUp(i);
+				heapDown(i);
+			}
 			// Free n's func
 			free_func(n->func, addr);
 			cacheSize -= n->size;
@@ -289,6 +332,9 @@ void RecompCache_Link(PowerPC_func* src_func, PowerPC_instr* src_instr,
                       PowerPC_func* dst_func, PowerPC_instr* dst_instr){
 //	start_section(LINK_SECTION);
 	
+	// Neither function may be evicted while the link is set up
+	pin_func(src_func);
+	pin_func(dst_func);
 	// Setup book-keeping
 	// Create the incoming link info
 	PowerPC_func_link_node* fln =
@@ -299,6 +345,7 @@ void RecompCache_Link(PowerPC_func* src_func, PowerPC_instr* src_instr,
 	dst_func->links_in = fln;
 	// Create the outgoing link info
 	insert_func(&src_func->links_out, dst_func);
+	unpin_funcs(2);
 	
 	// Actually link the funcs
 	GEN_LIS(*(src_instr-10), DYNAREG_FUNC, (unsigned int)dst_func>>16);

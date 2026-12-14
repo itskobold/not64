@@ -389,7 +389,7 @@ void fileBrowserFrame_Error(fileBrowser_file* dir, int error_code)
 	}
 	//set first entry to read 'error' and return to main menu
 	else if(dir->name)
-	  sprintf(feedback_string,"Error opening directory \"%s\"",&dir->name[0]);
+	  snprintf(feedback_string,sizeof(feedback_string),"Error opening directory \"%s\"",&dir->name[0]);
 	else
 	  strcpy(feedback_string,"An error occured");
 /*	FRAME_BUTTONS[2].buttonString = feedback_string;

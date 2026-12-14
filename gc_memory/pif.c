@@ -82,7 +82,7 @@ int loadEeprom(fileBrowser_file* savepath){
 	fileBrowser_file saveFile;
 	memcpy(&saveFile, savepath, sizeof(fileBrowser_file));
 	memset(&saveFile.name[0],0,FILE_BROWSER_MAX_PATH_LEN);
-	sprintf((char*)saveFile.name,"%s/%s%s.eep",savepath->name,ROM_SETTINGS.goodname,saveregionstr());
+	snprintf((char*)saveFile.name,sizeof(saveFile.name),"%s/%s%s.eep",savepath->name,ROM_SETTINGS.goodname,saveregionstr());
 
 	if(saveFile_readFile(&saveFile, &i, 4) == 4) {  //file exists
 		saveFile.offset = 0;
@@ -108,7 +108,7 @@ int saveEeprom(fileBrowser_file* savepath){
 	fileBrowser_file saveFile;
 	memcpy(&saveFile, savepath, sizeof(fileBrowser_file));
 	memset(&saveFile.name[0],0,FILE_BROWSER_MAX_PATH_LEN);
-	sprintf((char*)saveFile.name,"%s/%s%s.eep",savepath->name,ROM_SETTINGS.goodname,saveregionstr());
+	snprintf((char*)saveFile.name,sizeof(saveFile.name),"%s/%s%s.eep",savepath->name,ROM_SETTINGS.goodname,saveregionstr());
 
 	if(saveFile_writeFile(&saveFile, eeprom, 0x800)!=0x800)
 	  return -1;
@@ -273,7 +273,7 @@ int loadMempak(fileBrowser_file* savepath){
 
 	memcpy(&saveFile, savepath, sizeof(fileBrowser_file));
 	memset(&saveFile.name[0],0,FILE_BROWSER_MAX_PATH_LEN);
-	sprintf((char*)saveFile.name,"%s/%s%s.mpk",savepath->name,ROM_SETTINGS.goodname,saveregionstr());
+	snprintf((char*)saveFile.name,sizeof(saveFile.name),"%s/%s%s.mpk",savepath->name,ROM_SETTINGS.goodname,saveregionstr());
 
 	if(saveFile_readFile(&saveFile, &i, 4) == 4) {  //file exists
 		saveFile.offset = 0;
@@ -297,7 +297,7 @@ int saveMempak(fileBrowser_file* savepath){
 	fileBrowser_file saveFile;
 	memcpy(&saveFile, savepath, sizeof(fileBrowser_file));
 	memset(&saveFile.name[0],0,FILE_BROWSER_MAX_PATH_LEN);
-	sprintf((char*)saveFile.name,"%s/%s%s.mpk",savepath->name,ROM_SETTINGS.goodname,saveregionstr());
+	snprintf((char*)saveFile.name,sizeof(saveFile.name),"%s/%s%s.mpk",savepath->name,ROM_SETTINGS.goodname,saveregionstr());
 
 	if(saveFile_writeFile(&saveFile, mempack, 0x8000 * 4)!=(0x8000*4))
 	  return -1;
@@ -464,6 +464,34 @@ void internal_ControllerCommand(int Control, BYTE *Command)
      }
 }
 
+typedef void (*pif_handler)(int, BYTE*);
+
+static void pif_eeprom_handler(int channel, BYTE *Command)
+{
+   EepromCommand(Command);
+}
+
+/* Size of the command block starting at PIF_RAMb[i] (TX/RX length bytes plus
+ * their data), or 0 if the block does not fit in the 64-byte PIF RAM. */
+static int pif_command_size(int i)
+{
+   int size;
+   if (i + 2 > 0x40) return 0;
+   size = 2 + (PIF_RAMb[i] & 0x3F) + (PIF_RAMb[i+1] & 0x3F);
+   return (i + size <= 0x40) ? size : 0;
+}
+
+/* Run a handler on a scratch copy of the command, so handlers that write
+ * fixed-size responses can never write past the PIF RAM. */
+static void pif_dispatch(pif_handler handler, int channel, int i, int size)
+{
+   BYTE Command[2 + 0x3F + 0x3F + 2];
+   memset(Command, 0, sizeof(Command));
+   memcpy(Command, &PIF_RAMb[i], size);
+   handler(channel, Command);
+   memcpy(&PIF_RAMb[i], Command, size);
+}
+
 void update_pif_write()
 {
    char challenge[30], response[30];
@@ -518,16 +546,18 @@ void update_pif_write()
 	   default:
 	     if (!(PIF_RAMb[i] & 0xC0))
 	       {
+		  int size = pif_command_size(i);
+		  if (!size) { i=0x40; break; } // truncated command block
 		  if (channel < 4)
 		    {
 		       if (Controls[channel].Present &&
 			   Controls[channel].RawData)
-			 controllerCommand(channel, &PIF_RAMb[i]);
+			 pif_dispatch(controllerCommand, channel, i, size);
 		       else if (padType[channel])
-			 internal_ControllerCommand(channel, &PIF_RAMb[i]);
+			 pif_dispatch(internal_ControllerCommand, channel, i, size);
 		    }
 		  else if (channel == 4)
-		    EepromCommand(&PIF_RAMb[i]);
+		    pif_dispatch(pif_eeprom_handler, channel, i, size);
 	//	  else
 	//	    printf("channel >= 4 in update_pif_write\n");
 		  i += PIF_RAMb[i] + (PIF_RAMb[(i+1)] & 0x3F) + 1;
@@ -573,15 +603,17 @@ void update_pif_read()
 	   default:
 	     if (!(PIF_RAMb[i] & 0xC0))
 	       {
+		  int size = pif_command_size(i);
+		  if (!size) { i=0x40; break; } // truncated command block
 		  if (channel < 4)
 		    {
 		       if (Controls[channel].Present &&
 			   Controls[channel].RawData)
-			 readController(channel, &PIF_RAMb[i]);
+			 pif_dispatch(readController, channel, i, size);
 		       else if (padType[channel])
-			 internal_ReadController(channel, &PIF_RAMb[i]);
+			 pif_dispatch(internal_ReadController, channel, i, size);
 		       else
-			 native_ReadController(padAssign[channel], &PIF_RAMb[i]);
+			 pif_dispatch(native_ReadController, padAssign[channel], i, size);
 		    }
 		  i += PIF_RAMb[i] + (PIF_RAMb[(i+1)] & 0x3F) + 1;
 		  channel++;

@@ -51,12 +51,8 @@ void MTC0()
    switch(PC->f.r.nrd)
      {
       case 0:    // Index
-	Index = rrt & 0x8000003F;
-	if ((Index & 0x3F) > 31) 
-	  {
-	     printf ("il y a plus de 32 TLB\n");
-	     stop=1;
-	  }
+	// Only 32 TLB entries exist: bit 5 of Index is not writable
+	Index = rrt & 0x8000001F;
 	break;
       case 1:    // Random
 	break;
@@ -73,7 +69,7 @@ void MTC0()
 	PageMask = rrt & 0x01FFE000;
 	break;
       case 6:    // Wired
-	Wired = rrt;
+	Wired = rrt & 0x3F;
 	Random = 31;
 	break;
       case 8:    // BadVAddr
