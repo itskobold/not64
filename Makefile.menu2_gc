@@ -20,6 +20,7 @@ LDFLAGS	=$(COMMON_FLAGS) -L$(DEVKITRICE)/usr/lib/cube -L$(DEVKITPRO)/portlibs/pp
 CXXFLAGS=$(COMMON_FLAGS) -std=gnu++98 -Wno-narrowing -fpermissive
 
 OBJ		=main/rom_gc.o \
+	main/save_snapshot.o \
 		main/main_gc-menu2.o \
 		main/gc_dvd.o \
 		main/ROM-Cache.o \

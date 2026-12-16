@@ -426,6 +426,7 @@ extern BOOL mempakWritten;
 extern BOOL sramWritten;
 extern BOOL flashramWritten;
 BOOL hasLoadedROM = FALSE;
+char loadedRomPath[256];	// the loaded ROM's file, for the game's snapshot name
 int autoLoadedSave = NATIVESAVEDEVICE_NONE;
 
 int loadROM(fileBrowser_file* rom){
@@ -474,6 +475,7 @@ int loadROM(fileBrowser_file* rom){
 
 	// Init everything for this ROM
 	hasLoadedROM = TRUE;
+	snprintf(loadedRomPath, sizeof(loadedRomPath), "%s", rom->name);
 	init_memory();
 
 	gfx_set_fb(xfb[0], xfb[1]);
