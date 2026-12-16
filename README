@@ -11,18 +11,22 @@ LICENSE:
       and should not be used in unofficial builds.
 
 QUICK USAGE:
- * ROMs can be z64 (big-endian) or v64 (little endian), or .n64, of any size
- * To install: Extract the contents of wii64-beta1.1.zip to the root of your SD card
- * For SD/USB: Put ROMs in the directory named /wii64/roms,
-    All save types will automatically be placed in /wii64/saves
- * For DVD: ROMs may be anywhere on the disc (requires DVDxV2 on Wii)
+ * ROMs can be z64 (big-endian) or v64 (little endian), or .n64, of any size, or zipped (.zip)
+ * Put ROMs in sd:/ROMS/N64, or in a folder directly inside it
+    All save types will automatically be placed in sd:/not64/saves
  * Load the executable from the HBC or in the loader of your choice
-    Once loaded, select 'Load ROM' and choose the source and select the ROM to load
-      (Note: to go up a directory select '..', B will exit the file browser)
- * Select 'Play Game' to play
-   The game can be exited any time by pressing X and Y together on a GC pad or Classic Controller,
-   1 and 2 together on a Wiimote (only with Nunchuck attached), or the reset button
+    'Load ROM' lists the games on the SD card; select one to load it
+      (L/R or -/+ change page, B goes back to the main menu)
+    Launchers such as WiiFlow can start a game directly with the argument
+      rompath = "sd:/ROMS/N64/<file>" (add SkipMenu = 1 to skip the menu)
+ * Select 'Play Game' (at the top of the main menu) to play
+ * To open the menu during a game, press Home on a Wii Remote, Classic Controller or
+   Wii U Pro Controller (the PS button on a DS4 under fakemote), hold Start and Z for a
+   second on a GC pad, use the controller's menu combo, or press the reset button
      (Note: this must be done to save your game; it will not be done automatically)
+ * In the main menu, Home or Start on a GC pad resumes the game
+ * With automatic pad assignment, player N is the Bluetooth controller in slot N;
+   the GC pad in port N plays alongside it (or on its own when slot N is empty)
 
 Controls:
  * Controls are now fully configurable so any button on your controller can be mapped

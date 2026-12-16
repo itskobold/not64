@@ -231,7 +231,12 @@ void MessageBox::drawMessageBox(Graphics& gfx)
 		y = 140;
 		height = 200;
 		messageFade -= 0.01f;
-		if (!(messageFade > 0.0f)) messageBoxActive = false;
+		if (!(messageFade > 0.0f))
+		{
+			// a fading box that took over cursor and focus gives them back
+			if (currentCursorFrame || currentFocusFrame) deactivate();
+			else messageBoxActive = false;
+		}
 	}
 
 	gfx.setColor(tmpBoxColor);

@@ -34,7 +34,8 @@ Focus::Focus()
 		  buttonsPressed(0),
 		  focusList(0),
 		  primaryFocusOwner(0),
-		  secondaryFocusOwner(0)
+		  secondaryFocusOwner(0),
+		  currentFrame(0)
 {
 	for (int i=0; i<4; i++) {
 		previousButtonsWii[i] = 0;
@@ -110,7 +111,7 @@ void Focus::updateFocus()
 				buttonsDown = 0;
 			}
 			if (primaryFocusOwner) primaryFocusOwner = primaryFocusOwner->updateFocus(focusDirection,buttonsDown);
-			else primaryFocusOwner = currentFrame->updateFocus(focusDirection,buttonsDown);
+			else if (currentFrame) primaryFocusOwner = currentFrame->updateFocus(focusDirection,buttonsDown);
 			break;
 		}
 #ifdef HW_RVL
@@ -256,7 +257,7 @@ void Focus::updateFocus()
 				buttonsDown = 0;
 			}
 			if (primaryFocusOwner) primaryFocusOwner = primaryFocusOwner->updateFocus(focusDirection,buttonsDown);
-			else primaryFocusOwner = currentFrame->updateFocus(focusDirection,buttonsDown);
+			else if (currentFrame) primaryFocusOwner = currentFrame->updateFocus(focusDirection,buttonsDown);
 			break;
 		}
 #endif
@@ -284,7 +285,7 @@ Frame* Focus::getCurrentFrame()
 
 void Focus::setCurrentFrame(Frame* frame)
 {
-	if (focusActive && primaryFocusOwner)
+	if (focusActive && primaryFocusOwner && currentFrame)
 		currentFrame->setDefaultFocus(primaryFocusOwner);
 	currentFrame = frame;
 	frameSwitch = true;

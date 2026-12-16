@@ -60,6 +60,7 @@ void InitTimer(void) {
 
 extern int stop;
 extern unsigned int usleep(unsigned int us);
+void check_menu_buttons(void); // gc_input/input.c
 
 // Microseconds from the 64-bit time base. The 32-bit gettick() counter wraps
 // in about a minute, and its microsecond value wraps at a value that is not
@@ -111,6 +112,10 @@ void new_vi(void) {
 		VI_Counter = 0;
 		return;
 	}
+
+	// The menu buttons also work while the game isn't reading its pads
+	check_menu_buttons();
+	if (stop) return;
 
 	start_section(IDLE_SECTION);
 //	if ( (!Config.showVIS) && (!Config.limitFps) ) return;

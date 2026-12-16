@@ -150,7 +150,8 @@ void Func_LoadFromAuto()
 	// Make sure the romFile system is ready before we browse the filesystem
 	romFile_init( romFile_topLevel );
 
-	fileBrowserFrame_OpenDirectory(romFile_topLevel);
+	// reads the folder itself: the file a launcher names is loaded whether
+	// or not the game list would show it
 	fileBrowserFrame_AutoLoadFile(romPath);
 }
 

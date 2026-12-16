@@ -103,6 +103,16 @@ typedef struct _virtualControllers_t {
 
 extern virtualControllers_t virtualControllers[4];
 
+// A player's controller and, with automatic assignment, the GameCube pad in
+// the same port alongside it (input.c)
+int player_usable(int Control);
+int read_player(int Control, BUTTONS* keys);
+void rumble_player(int Control, int rumble);
+// Checks every player's menu buttons; called once per frame
+void check_menu_buttons(void);
+// How long Start+Z is held on a GameCube pad to open the menu
+#define MENU_HOLD_MS 1000
+
 // List of all the defined controller_t's
 #if defined(WII) && !defined(NO_BT)
 

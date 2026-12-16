@@ -220,7 +220,10 @@ static int GetKeysCC(int Control, BUTTONS * Keys, controller_config_t* config)
 	if(config->inverted & 2) c->X_AXIS = -c->X_AXIS;
 	if(config->inverted & 1) c->Y_AXIS = -c->Y_AXIS;
 
-	// Return whether the exit button(s) are pressed
+	// Return whether the exit button(s) are pressed. Home (the PS button of a
+	// DS4 under fakemote) always opens the menu, on the Classic Controller
+	// or on the Wii Remote it's plugged into.
+	if((b & CLASSIC_CTRL_BUTTON_HOME) || (wpad->btns_h & WPAD_BUTTON_HOME)) return 1;
 	return isHeld(config->exit);
 }
 
@@ -309,7 +312,10 @@ static int GetKeysWUP(int Control, BUTTONS * Keys, controller_config_t* config)
 	if(config->inverted & 2) c->X_AXIS = -c->X_AXIS;
 	if(config->inverted & 1) c->Y_AXIS = -c->Y_AXIS;
 
-	// Return whether the exit button(s) are pressed
+	// Return whether the exit button(s) are pressed. Home (the PS button of a
+	// DS4 under fakemote) always opens the menu, on the Classic Controller
+	// or on the Wii Remote it's plugged into.
+	if((b & CLASSIC_CTRL_BUTTON_HOME) || (wpad->btns_h & WPAD_BUTTON_HOME)) return 1;
 	return isHeld(config->exit);
 }
 

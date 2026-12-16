@@ -184,7 +184,9 @@ static int _GetKeys(int Control, BUTTONS * Keys, controller_config_t* config,
 	if(config->inverted & 2) c->X_AXIS = -c->X_AXIS;
 	if(config->inverted & 1) c->Y_AXIS = -c->Y_AXIS;
 
-	// Return whether the exit button(s) are pressed
+	// Return whether the exit button(s) are pressed. Home (the PS button of a
+	// DS4 under fakemote) always opens the menu.
+	if(wpad->btns_h & WPAD_BUTTON_HOME) return 1;
 	return isHeld(config->exit);
 }
 
@@ -318,7 +320,7 @@ controller_t controller_Wiimote =
 	    .R        = &buttons[7],  // +
 	    .A        = &buttons[11], // 2
 	    .B        = &buttons[10], // 1
-	    .START    = &buttons[9],  // Home
+	    .START    = &buttons[5],  // A (Home opens the menu)
 	    .CU       = &buttons[3],  // D Right
 	    .CL       = &buttons[1],  // D Up
 	    .CR       = &buttons[4],  // D Down
@@ -354,7 +356,7 @@ controller_t controller_WiimoteNunchuk =
 	    .R        = &buttons[6],  // B
 	    .A        = &buttons[5],  // A
 	    .B        = &buttons[7],  // +
-	    .START    = &buttons[9],  // Home
+	    .START    = &buttons[8],  // - (Home opens the menu)
 	    .CU       = &buttons[1], // D Up
 	    .CL       = &buttons[2], // D Left
 	    .CR       = &buttons[3], // D Right

@@ -269,7 +269,9 @@ static int GetKeysNES(int Control, BUTTONS * Keys, controller_config_t* config)
 	if(config->inverted & 2) c->X_AXIS = -c->X_AXIS;
 	if(config->inverted & 1) c->Y_AXIS = -c->Y_AXIS;
 
-	// Return whether the exit button(s) are pressed
+	// Return whether the exit button(s) are pressed. Home on the Wii Remote
+	// always opens the menu.
+	if(wpad->btns_h & WPAD_BUTTON_HOME) return 1;
 	return isHeld(config->exit);
 }
 
@@ -334,7 +336,9 @@ static int GetKeysSNES(int Control, BUTTONS * Keys, controller_config_t* config)
 	if(config->inverted & 2) c->X_AXIS = -c->X_AXIS;
 	if(config->inverted & 1) c->Y_AXIS = -c->Y_AXIS;
 
-	// Return whether the exit button(s) are pressed
+	// Return whether the exit button(s) are pressed. Home on the Wii Remote
+	// always opens the menu.
+	if(wpad->btns_h & WPAD_BUTTON_HOME) return 1;
 	return isHeld(config->exit);
 }
 
@@ -421,7 +425,9 @@ static int GetKeysN64(int Control, BUTTONS * Keys, controller_config_t* config)
 	if(config->inverted & 2) c->X_AXIS = -c->X_AXIS;
 	if(config->inverted & 1) c->Y_AXIS = -c->Y_AXIS;
 
-	// Return whether the exit button(s) are pressed
+	// Return whether the exit button(s) are pressed. Home on the Wii Remote
+	// always opens the menu.
+	if(wpad->btns_h & WPAD_BUTTON_HOME) return 1;
 	return isHeld(config->exit);
 }
 
@@ -515,7 +521,9 @@ static int GetKeysGC(int Control, BUTTONS * Keys, controller_config_t* config)
 	if(config->inverted & 2) c->X_AXIS = -c->X_AXIS;
 	if(config->inverted & 1) c->Y_AXIS = -c->Y_AXIS;
 
-	// Return whether the exit button(s) are pressed
+	// Return whether the exit button(s) are pressed. Home on the Wii Remote
+	// always opens the menu.
+	if(wpad->btns_h & WPAD_BUTTON_HOME) return 1;
 	return isHeld(config->exit);
 }
 

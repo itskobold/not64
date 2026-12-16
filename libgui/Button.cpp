@@ -299,8 +299,21 @@ void Button::updateTime(float deltaTime)
 	//Add interpolator class & update here?
 }
 
+// Focus moves from button to button until it finds an active one. These
+// track one such walk so a loop of inactive buttons that leads back to
+// where it started ends instead of recursing forever.
+static Component* focusWalkOrigin = NULL;
+static int focusWalkDepth = 0;
+#define MAX_FOCUS_WALK 64
+
 Component* Button::updateFocus(int direction, int buttonsPressed)
 {
+	if (focusWalkDepth == 0)
+		focusWalkOrigin = this;
+	else if (this == focusWalkOrigin || focusWalkDepth > MAX_FOCUS_WALK)
+		return NULL;	// back where the walk started: no button to move to
+	focusWalkDepth++;
+
 	Component* newFocus = NULL;
 	if(!getFocus() && active)
 	{
@@ -324,13 +337,17 @@ Component* Button::updateFocus(int direction, int buttonsPressed)
 		else
 			newFocus = this;
 	}
+	focusWalkDepth--;
+	if (focusWalkDepth == 0)
+		focusWalkOrigin = NULL;
+
 	if (newFocus == this)
 	{
 		//finally update button behavior based on buttons pressed
 		if(buttonsPressed & Focus::ACTION_BACK)
 			doReturn();
-		else if (buttonsPressed & Focus::ACTION_SELECT)
-			doClicked();
+		else if ((buttonsPressed & Focus::ACTION_SELECT) && active)
+			doClicked();	// a button turned off while focused can't be clicked
 	}
 	return newFocus;
 }

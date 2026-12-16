@@ -23,6 +23,7 @@
 
 #include <string.h>
 #include <stdio.h>
+#include <ogc/lwp_watchdog.h>
 
 #include "../main/winlnxdefs.h"
 #include "InputPlugin.h"
@@ -70,7 +71,7 @@ static BYTE writePak(int Control, BYTE* Command){
 	unsigned int dwAddress = (Command[0] << 8) + (Command[1] & 0xE0);
 
 	if( dwAddress == PAK_IO_RUMBLE ){
-		DO_CONTROL(Control, rumble, *data);
+		rumble_player(Control, *data);
 	} else if( dwAddress >= 0x8000 && dwAddress < 0x9000 ){
 		lastData[Control] = (*data) ? TRUE : FALSE;
 	}
@@ -191,13 +192,33 @@ EXPORT void CALL GetDllInfo ( PLUGIN_INFO * PluginInfo )
   output:   none
 *******************************************************************/
 extern int stop;
+static u64 lastReassign;
+
+// Automatic assignment follows controllers that connect, leave or change
+// slot during the game too (about twice a second; the menu does it every
+// frame)
+static void reassign_in_game(void){
+	if(padAutoAssign != PADAUTOASSIGN_AUTOMATIC) return;
+	u64 now = gettime();
+	if(lastReassign && ticks_to_millisecs(diff_ticks(lastReassign, now)) < 500)
+		return;
+	lastReassign = now ? now : 1;
+	auto_assign_controllers();
+}
+
 EXPORT void CALL GetKeys(int Control, BUTTONS * Keys )
 {
-	if(DO_CONTROL(Control, GetKeys, Keys, virtualControllers[Control].config))
+	reassign_in_game();
+	if(!player_usable(Control)){
+		memset(Keys, 0, sizeof(BUTTONS));
+		return;
+	}
+	if(read_player(Control, Keys))
 		stop = 1;
 #if defined(WII) && !defined(NO_BT)
 	// Need to switch between Classic and WiimoteNunchuck if user swapped extensions
-	if(!virtualControllers[Control].control->available[virtualControllers[Control].number]){
+	if(virtualControllers[Control].inUse && virtualControllers[Control].control &&
+	   !virtualControllers[Control].control->available[virtualControllers[Control].number]){
 		switch(padType[Control]){
 		case PADTYPE_WII:
 			if(controller_ExtenmoteGC.available[virtualControllers[Control].number])
@@ -335,13 +356,18 @@ EXPORT void CALL WM_KeyDown( WPARAM wParam, LPARAM lParam )
 EXPORT void CALL WM_KeyUp( WPARAM wParam, LPARAM lParam )
 {
 }
-void pauseInput(void){
+static int gc_companion(int Control);
+
+void pauseInput(void){
 	int i;
 	for(i=0; i<4; ++i){
 		if(virtualControllers[i].inUse){
 			DO_CONTROL(i, assign, virtualControllers[i].number);
 			DO_CONTROL(i, pause);
 		}
+		// stop the companion GameCube pad's rumble too
+		if(gc_companion(i) >= 0)
+			controller_GC.pause(gc_companion(i));
 	}
 }
 
@@ -391,54 +417,124 @@ void unassign_controller(int wv){
 	control_info.Controls[wv].Plugin  = PLUGIN_NONE;
 }
 
+// Automatic assignment goes by slot: player N is whatever Bluetooth
+// controller holds slot N (a Wii Remote with its extension, a Wii U Pro
+// Controller, or a DS4 that fakemote shows as a Wii Remote), and the
+// GameCube pad in port N plays alongside it (read_player). A GameCube pad
+// alone in port N is player N. GameCube pads never push a Bluetooth
+// controller into another slot.
 void auto_assign_controllers(void){
-	int i,t,w;
-	int num_assigned[num_controller_t];
+	int i,t;
 
-	memset(num_assigned, 0, sizeof(num_assigned));
+	for(t=0; t<num_controller_t; ++t)
+		controller_ts[t]->refreshAvailable();
 
-	// Map controllers in the priority given
-	// Outer loop: virtual controllers
 	for(i=0; i<4; ++i){
-		// Middle loop: controller type
-		for(t=0; t<num_controller_t; ++t){
-			controller_t* type = controller_ts[t];
-			type->refreshAvailable();
+		controller_t* type = NULL;
+		for(t=0; t<num_controller_t && !type; ++t)
+			if(controller_ts[t] != &controller_GC && controller_ts[t]->available[i])
+				type = controller_ts[t];
+		if(!type && controller_GC.available[i])
+			type = &controller_GC;
 
-			// Inner loop: which controller
-			for(w=num_assigned[t]; w<4 && !type->available[w]; ++w, ++num_assigned[t]);
-			// If we've exhausted this type, move on
-			if(w == 4) continue;
-
-			assign_controller(i, type, w);
+		if(type){
+			// also applies a changed Controller Pak / Rumble Pak choice
+			assign_controller(i, type, i);
 			padType[i] = type == &controller_GC ? PADTYPE_GAMECUBE : PADTYPE_WII;
-			padAssign[i] = w;
-
-			// Don't assign the next type over this one or the same controller
-			++num_assigned[t];
-			break;
-		}
-		if(t == num_controller_t)
-			break;
-	}
-
-	// 'Initialize' the unmapped virtual controllers
-	for(; i<4; ++i){
-		if(i == 0){
-#ifdef HW_RVL
-			assign_controller(i, &controller_Wiimote, i);
+			padAssign[i] = i;
+		} else if(i == 0){
+			// Player 1 is always plugged in, so a controller connected
+			// later is picked up and games don't report it missing
+#if defined(WII) && !defined(NO_BT)
+			type = &controller_Wiimote;
 			padType[i] = PADTYPE_WII;
-			padAssign[i] = i;
 #else
-			assign_controller(i, &controller_GC, i);
+			type = &controller_GC;
 			padType[i] = PADTYPE_GAMECUBE;
-			padAssign[i] = i;
 #endif
+			assign_controller(i, type, i);
+			padAssign[i] = i;
 		} else {
 			unassign_controller(i);
 			padType[i] = PADTYPE_NONE;
 			padAssign[i] = i;
 		}
+	}
+}
+
+// The GameCube pad playing alongside player Control's Bluetooth controller
+// (automatic assignment only), or -1
+static int gc_companion(int Control){
+#if defined(WII) && !defined(NO_BT)
+	if(padAutoAssign != PADAUTOASSIGN_AUTOMATIC) return -1;
+	if(!virtualControllers[Control].inUse || virtualControllers[Control].control == &controller_GC)
+		return -1;
+	return controller_GC.available[Control] ? Control : -1;
+#else
+	return -1;
+#endif
+}
+
+int player_usable(int Control){
+	return (virtualControllers[Control].inUse &&
+	        virtualControllers[Control].control != NULL &&
+	        virtualControllers[Control].number >= 0 &&
+	        virtualControllers[Control].number < 4) ||
+	       gc_companion(Control) >= 0;
+}
+
+// Either stick, whichever is pushed further from the centre
+static void pick_stick(BUTTONS* keys, const BUTTONS* other){
+	int x = keys->X_AXIS, y = keys->Y_AXIS;
+	int ox = other->X_AXIS, oy = other->Y_AXIS;
+	if(ox*ox + oy*oy > x*x + y*y){
+		keys->X_AXIS = other->X_AXIS;
+		keys->Y_AXIS = other->Y_AXIS;
+	}
+}
+
+// Player Control's input: its controller's, and its companion GameCube
+// pad's on top. Returns nonzero when either asks to leave the game.
+int read_player(int Control, BUTTONS* keys){
+	int stop_requested = 0;
+	int gc = gc_companion(Control);
+
+	memset(keys, 0, sizeof(BUTTONS));
+	if(virtualControllers[Control].inUse && virtualControllers[Control].control)
+		stop_requested |= virtualControllers[Control].control->GetKeys(
+			virtualControllers[Control].number, keys, virtualControllers[Control].config);
+
+	if(gc >= 0){
+		BUTTONS pad;
+		stop_requested |= controller_GC.GetKeys(gc, &pad, &controller_GC.config[Control]);
+		BUTTONS sticks = *keys;
+		pick_stick(&sticks, &pad);
+		keys->Value |= pad.Value;      // pressed is 1
+		keys->X_AXIS = sticks.X_AXIS;  // the OR above mixed the sticks
+		keys->Y_AXIS = sticks.Y_AXIS;
+	}
+	return stop_requested;
+}
+
+void rumble_player(int Control, int rumble){
+	int gc = gc_companion(Control);
+	if(virtualControllers[Control].inUse && virtualControllers[Control].control)
+		virtualControllers[Control].control->rumble(virtualControllers[Control].number, rumble);
+	if(gc >= 0)
+		controller_GC.rumble(gc, rumble);
+}
+
+// The menu buttons (each controller's menu combo, Home on a Bluetooth
+// controller, Start+Z held on a GameCube pad) are checked every frame as well
+// as when the game reads its pads, so they work while a game isn't reading
+// them (loading screens, cutscenes). Only called while the game runs.
+void check_menu_buttons(void){
+	int i;
+	if(stop) return;
+	for(i=0; i<4; ++i){
+		BUTTONS keys;
+		if(player_usable(i) && read_player(i, &keys))
+			stop = 1;
 	}
 }
 

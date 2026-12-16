@@ -30,9 +30,12 @@ class MainFrame : public menu::Frame
 public:
 	MainFrame();
 	~MainFrame();
+	void updateDefaultFocus();
 
 private:
 	menu::InputStatusBar *inputStatusBar;
 };
+
+void MainFrame_checkMenuButtons();
 
 #endif

@@ -81,7 +81,7 @@ fileBrowser_file topLevel_libfat_Auto =
 	 };
 
 fileBrowser_file topLevel_libfat_Default =
-	{ "sd:/not64/roms", // file name
+	{ "sd:/ROMS/N64", // file name
 	  0, // sector
 	  0, // offset
 	  0, // size
@@ -89,7 +89,7 @@ fileBrowser_file topLevel_libfat_Default =
 	 };
 	 
 fileBrowser_file topLevel_libfat =
-	{ "fat:/not64/roms", // file name
+	{ "fat:/ROMS/N64", // file name
 	  0, // sector
 	  0, // offset
 	  0, // size
@@ -219,6 +219,10 @@ int fileBrowser_libfat_readDir(fileBrowser_file* file, fileBrowser_file** dir){
 	}
 	// Read each entry of the directory
 	while( (ent = readdir(dp)) ){
+		// skip the "._name" metadata files macOS writes next to every file
+		// it copies to a FAT card: they are never ROMs or saves
+		if(ent->d_name[0] == '.' && ent->d_name[1] == '_')
+			continue;
 		// Make sure we have room for this one
 		if(i == num_entries){
 			fileBrowser_file* grown = realloc( *dir, 2 * num_entries * sizeof(fileBrowser_file) );

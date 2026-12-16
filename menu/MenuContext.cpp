@@ -65,6 +65,19 @@ MenuContext::MenuContext(GXRModeObj *vmode)
 
 MenuContext::~MenuContext()
 {
+	// nothing may keep pointing at the frames once they're gone
+	menu::Focus::getInstance().clearPrimaryFocus();
+	menu::Focus::getInstance().setCurrentFrame(NULL);
+	menu::Cursor::getInstance().setCurrentFrame(NULL);
+	menu::Gui::getInstance().removeFrame(configureButtonsFrame);
+	menu::Gui::getInstance().removeFrame(configurePaksFrame);
+	menu::Gui::getInstance().removeFrame(configureInputFrame);
+	menu::Gui::getInstance().removeFrame(settingsFrame);
+	menu::Gui::getInstance().removeFrame(currentRomFrame);
+	menu::Gui::getInstance().removeFrame(fileBrowserFrame);
+	menu::Gui::getInstance().removeFrame(loadRomFrame);
+	menu::Gui::getInstance().removeFrame(mainFrame);
+
 	delete configureButtonsFrame;
 	delete configurePaksFrame;
 	delete configureInputFrame;
@@ -81,6 +94,8 @@ bool MenuContext::isRunning()
 	bool isRunning = true;
 //	printf("MenuContext isRunning\n");
 	draw();
+	if(currentActiveFrame == mainFrame)
+		MainFrame_checkMenuButtons();
 
 /*	PADStatus* gcPad = menu::Input::getInstance().getPad();
 	if(gcPad[0].button & PAD_BUTTON_START)
@@ -96,6 +111,7 @@ void MenuContext::setActiveFrame(int frameIndex)
 
 	switch(frameIndex) {
 	case FRAME_MAIN:
+		mainFrame->updateDefaultFocus();
 		currentActiveFrame = mainFrame;
 		break;
 	case FRAME_LOADROM:

@@ -88,13 +88,16 @@ struct ButtonInfo
 	ButtonFunc		returnFunc;
 } FRAME_BUTTONS[NUM_MAIN_BUTTONS] =
 { //	button	buttonStyle	buttonString		x		y		width	height	Up	Dwn	Lft	Rt	clickFunc				returnFunc
-	{	NULL,	BTN_A_NRM,	FRAME_STRINGS[0],	315.0,	 60.0,	200.0,	56.0,	 5,	 1,	-1,	-1,	Func_LoadROM,			NULL }, // Load ROM
-	{	NULL,	BTN_A_NRM,	FRAME_STRINGS[1],	315.0,	120.0,	200.0,	56.0,	 0,	 2,	-1,	-1,	Func_CurrentROM,		NULL }, // Current ROM
-	{	NULL,	BTN_A_NRM,	FRAME_STRINGS[2],	315.0,	180.0,	200.0,	56.0,	 1,	 3,	-1,	-1,	Func_Settings,			NULL }, // Settings
-	{	NULL,	BTN_A_NRM,	FRAME_STRINGS[3],	315.0,	240.0,	200.0,	56.0,	 2,	 4,	-1,	-1,	Func_Credits,			NULL }, // Credits
-	{	NULL,	BTN_A_NRM,	FRAME_STRINGS[4],	315.0,	300.0,	200.0,	56.0,	 3,	 5,	-1,	-1,	Func_ExitToLoader,		NULL }, // Exit to Loader
-	{	NULL,	BTN_A_NRM,	FRAME_STRINGS[5],	315.0,	360.0,	200.0,	56.0,	 4,	 0,	-1,	-1,	Func_PlayGame,			NULL }, // Play/Resume Game
+	{	NULL,	BTN_A_NRM,	FRAME_STRINGS[0],	315.0,	120.0,	200.0,	56.0,	 5,	 1,	-1,	-1,	Func_LoadROM,			NULL }, // Load ROM
+	{	NULL,	BTN_A_NRM,	FRAME_STRINGS[1],	315.0,	180.0,	200.0,	56.0,	 0,	 2,	-1,	-1,	Func_CurrentROM,		NULL }, // Current ROM
+	{	NULL,	BTN_A_NRM,	FRAME_STRINGS[2],	315.0,	240.0,	200.0,	56.0,	 1,	 3,	-1,	-1,	Func_Settings,			NULL }, // Settings
+	{	NULL,	BTN_A_NRM,	FRAME_STRINGS[3],	315.0,	300.0,	200.0,	56.0,	 2,	 4,	-1,	-1,	Func_Credits,			NULL }, // Credits
+	{	NULL,	BTN_A_NRM,	FRAME_STRINGS[4],	315.0,	360.0,	200.0,	56.0,	 3,	 5,	-1,	-1,	Func_ExitToLoader,		NULL }, // Exit to Loader
+	{	NULL,	BTN_A_NRM,	FRAME_STRINGS[5],	315.0,	 60.0,	200.0,	56.0,	 4,	 0,	-1,	-1,	Func_PlayGame,			NULL }, // Play/Resume Game
 };
+#define PLAY_BUTTON 5
+
+extern BOOL hasLoadedROM;
 
 MainFrame::MainFrame()
 {
@@ -120,9 +123,15 @@ MainFrame::MainFrame()
 												FRAME_BUTTONS[i].x+FRAME_BUTTONS[i].width, FRAME_BUTTONS[i].y, 
 												FRAME_BUTTONS[i].y+FRAME_BUTTONS[i].height);
 	}
-	setDefaultFocus(FRAME_BUTTONS[0].button);
+	updateDefaultFocus();
 	setEnabled(true);
 
+}
+
+// The cursor starts on Play/Resume Game once a ROM is loaded, on Load ROM before
+void MainFrame::updateDefaultFocus()
+{
+	setDefaultFocus(FRAME_BUTTONS[hasLoadedROM ? PLAY_BUTTON : 0].button);
 }
 
 MainFrame::~MainFrame()
@@ -137,12 +146,13 @@ MainFrame::~MainFrame()
 
 extern MenuContext *pMenuContext;
 
+void Func_LoadFromSD();
+
+// ROMs always come from the SD card: straight to its game list
 void Func_LoadROM()
 {
-	pMenuContext->setActiveFrame(MenuContext::FRAME_LOADROM);
+	Func_LoadFromSD();
 }
-
-extern BOOL hasLoadedROM;
 
 void Func_CurrentROM()
 {
@@ -209,6 +219,40 @@ extern BOOL mempakWritten;
 extern BOOL flashramWritten;
 extern "C" unsigned int usleep(unsigned int us);
 
+// The main menu is left with Home on a Bluetooth controller (a DS4's PS
+// button under fakemote), as in game, or Start on a GameCube pad (no hold,
+// unlike the Start+Z hold that opens the menu in game)
+static bool menuButtonHeld(int i)
+{
+	if(PAD_ButtonsHeld(i) & PAD_BUTTON_START) return true;
+#ifdef HW_RVL
+	WPADData* wiiPad = WPAD_Data(i);
+	if(wiiPad && wiiPad->err == WPAD_ERR_NONE &&
+	   (wiiPad->btns_h & (WPAD_BUTTON_HOME | WPAD_CLASSIC_BUTTON_HOME))) return true;
+#endif
+	return false;
+}
+
+// A menu button only counts once they've all been let go, so the press
+// that opened the menu doesn't leave it again
+static bool menuButtonsArmed = false;
+
+// Called every frame the main menu is up
+void MainFrame_checkMenuButtons()
+{
+	bool held = false;
+	for (int i=0; i<4; i++)
+		if(menuButtonHeld(i)) held = true;
+
+	if(!held)
+		menuButtonsArmed = true;
+	else if(menuButtonsArmed && hasLoadedROM)
+	{
+		menuButtonsArmed = false;
+		Func_PlayGame();
+	}
+}
+
 void Func_PlayGame()
 {
 	if(!hasLoadedROM)
@@ -252,6 +296,7 @@ void Func_PlayGame()
 	_break();
 #endif
 	menuActive = 1;
+	menuButtonsArmed = false; // the menu may have been opened with one
 	pauseInput();
 	pauseAudio();
 
@@ -315,6 +360,8 @@ void Func_PlayGame()
 	resume_netinit_thread();
 	FRAME_BUTTONS[5].buttonString = FRAME_STRINGS[6];
 	menu::Cursor::getInstance().clearCursorFocus();
+	// back on Resume Game
+	((MainFrame*)pMenuContext->getFrame(MenuContext::FRAME_MAIN))->updateDefaultFocus();
 	menu::Focus::getInstance().clearPrimaryFocus();
 }
 
