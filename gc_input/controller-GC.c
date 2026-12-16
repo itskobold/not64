@@ -33,32 +33,50 @@ enum {
 	STICK_AS_ANALOG = 1, SUBSTICK_AS_ANALOG = 2, BUTTON_AS_ANALOG = 3,
 };
 
+/* devkitPro libogc's PAD_ButtonsHeld gives the digital buttons only. The sticks and the analog
+   triggers count as buttons too (past the thresholds libogc-rice used), in the upper 16 bits. */
+#define GC_BUTTON_Z         PAD_TRIGGER_Z
+#define GC_BUTTON_L         PAD_TRIGGER_L
+#define GC_BUTTON_R         PAD_TRIGGER_R
+#define GC_STICK_LEFT       (0x0001<<16)
+#define GC_STICK_RIGHT      (0x0002<<16)
+#define GC_STICK_DOWN       (0x0004<<16)
+#define GC_STICK_UP         (0x0008<<16)
+#define GC_SUBSTICK_LEFT    (0x0010<<16)
+#define GC_SUBSTICK_RIGHT   (0x0020<<16)
+#define GC_SUBSTICK_DOWN    (0x0040<<16)
+#define GC_SUBSTICK_UP      (0x0080<<16)
+#define GC_TRIGGER_L        (0x0100<<16)
+#define GC_TRIGGER_R        (0x0200<<16)
+#define GC_ANALOG_A         (0x0400<<16)	// libogc-rice's analog A/B: devkitPro libogc's pad
+#define GC_ANALOG_B         (0x0800<<16)	// mode doesn't report them, so these are never held
+
 static button_t buttons[] = {
 	{  0, ~0,                 "None" },
 	{  1, PAD_BUTTON_UP,      "D-Up" },
 	{  2, PAD_BUTTON_LEFT,    "D-Left" },
 	{  3, PAD_BUTTON_RIGHT,   "D-Right" },
 	{  4, PAD_BUTTON_DOWN,    "D-Down" },
-	{  5, PAD_BUTTON_Z,       "Z" },
-	{  6, PAD_BUTTON_L,       "L" },
-	{  7, PAD_BUTTON_R,       "R" },
+	{  5, GC_BUTTON_Z,        "Z" },
+	{  6, GC_BUTTON_L,        "L" },
+	{  7, GC_BUTTON_R,        "R" },
 	{  8, PAD_BUTTON_A,       "A" },
 	{  9, PAD_BUTTON_B,       "B" },
 	{ 10, PAD_BUTTON_X,       "X" },
 	{ 11, PAD_BUTTON_Y,       "Y" },
 	{ 12, PAD_BUTTON_START,   "Start" },
-	{ 13, PAD_SUBSTICK_UP,    "C-Up" },
-	{ 14, PAD_SUBSTICK_LEFT,  "C-Left" },
-	{ 15, PAD_SUBSTICK_RIGHT, "C-Right" },
-	{ 16, PAD_SUBSTICK_DOWN,  "C-Down" },
-	{ 17, PAD_STICK_UP,       "A-Up" },
-	{ 18, PAD_STICK_LEFT,     "A-Left" },
-	{ 19, PAD_STICK_RIGHT,    "A-Right" },
-	{ 20, PAD_STICK_DOWN,     "A-Down" },
-	{ 21, PAD_TRIGGER_L,      "L-Mid" },
-	{ 22, PAD_TRIGGER_R,      "R-Mid" },
-	{ 23, PAD_ANALOG_A,       "A-Mid" },
-	{ 24, PAD_ANALOG_B,       "B-Mid" },
+	{ 13, GC_SUBSTICK_UP,     "C-Up" },
+	{ 14, GC_SUBSTICK_LEFT,   "C-Left" },
+	{ 15, GC_SUBSTICK_RIGHT,  "C-Right" },
+	{ 16, GC_SUBSTICK_DOWN,   "C-Down" },
+	{ 17, GC_STICK_UP,        "A-Up" },
+	{ 18, GC_STICK_LEFT,      "A-Left" },
+	{ 19, GC_STICK_RIGHT,     "A-Right" },
+	{ 20, GC_STICK_DOWN,      "A-Down" },
+	{ 21, GC_TRIGGER_L,       "L-Mid" },
+	{ 22, GC_TRIGGER_R,       "R-Mid" },
+	{ 23, GC_ANALOG_A,        "A-Mid" },
+	{ 24, GC_ANALOG_B,        "B-Mid" },
 };
 
 static button_t analog_sources[] = {
@@ -71,11 +89,24 @@ static button_t menu_combos[] = {
 	{ 0, PAD_BUTTON_X|PAD_BUTTON_Y,     "X+Y" },
 	{ 1, PAD_BUTTON_START|PAD_BUTTON_X, "Start+X" },
 	{ 2, PAD_BUTTON_START|PAD_BUTTON_Y, "Start+Y" },
-	{ 3, PAD_BUTTON_START|PAD_BUTTON_Z, "Start+Z" },
+	{ 3, PAD_BUTTON_START|GC_BUTTON_Z,  "Start+Z" },
 };
 
 static unsigned int getButtons(int Control){
-	return PAD_ButtonsHeld(Control);
+	unsigned int b = PAD_ButtonsHeld(Control);
+	s8 x = PAD_StickX(Control), y = PAD_StickY(Control);
+	s8 cx = PAD_SubStickX(Control), cy = PAD_SubStickY(Control);
+	if(x < -50)  b |= GC_STICK_LEFT;
+	if(x > +50)  b |= GC_STICK_RIGHT;
+	if(y < -50)  b |= GC_STICK_DOWN;
+	if(y > +50)  b |= GC_STICK_UP;
+	if(cx < -50) b |= GC_SUBSTICK_LEFT;
+	if(cx > +50) b |= GC_SUBSTICK_RIGHT;
+	if(cy < -50) b |= GC_SUBSTICK_DOWN;
+	if(cy > +50) b |= GC_SUBSTICK_UP;
+	if(PAD_TriggerL(Control) > 100) b |= GC_TRIGGER_L;
+	if(PAD_TriggerR(Control) > 100) b |= GC_TRIGGER_R;
+	return b;
 }
 
 // Holding Start+Z for MENU_HOLD_MS opens the menu
@@ -84,7 +115,7 @@ static char startHoldUsed[4];  // this hold already opened the menu
 
 static int startHoldOpensMenu(int Control, unsigned int b)
 {
-	if((b & (PAD_BUTTON_START|PAD_BUTTON_Z)) != (PAD_BUTTON_START|PAD_BUTTON_Z)){
+	if((b & (PAD_BUTTON_START|GC_BUTTON_Z)) != (PAD_BUTTON_START|GC_BUTTON_Z)){
 		startHeldSince[Control] = 0;
 		startHoldUsed[Control] = 0;
 		return 0;
@@ -174,7 +205,7 @@ static void pause(int Control){
 }
 
 static void resume(int Control){
-	PAD_SetAnalogMode(0);
+	// libogc-rice's PAD_SetAnalogMode(0) was here: devkitPro libogc keeps its own pad mode
 }
 
 static void rumble(int Control, int rumble){

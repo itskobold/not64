@@ -217,6 +217,24 @@ int GX_xfb_offset = 0;
 
 // Dummy functions
 static void dummy_func(){ }
+
+#ifdef HW_RVL
+/* The CPU clock as a multiple of the bus clock: 3 on a Wii (729/243 MHz), 5 on a Wii U. In HID1's
+   top 5 bits on Broadway and Espresso alike: libogc-rice's SYS_GetCoreMultiplier, which devkitPro
+   libogc doesn't have. */
+static float getCoreMultiplier(void)
+{
+	static const float pll_cfg[32] = {
+		 0.0,  0.0,  5.0,  1.0,  2.0,  2.5,  3.0,  3.5,  4.0,  4.5,
+		 5.0,  5.5,  6.0,  6.5,  7.0,  7.5,  8.0,  8.5,  9.0,  9.5,
+		10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0,
+		20.0,  0.0
+	};
+	u32 hid1;
+	__asm__ volatile("mfspr %0,1009" : "=r"(hid1));
+	return pll_cfg[hid1 >> 27];
+}
+#endif
 void (*fBRead)(DWORD addr) = NULL;
 void (*fBWrite)(DWORD addr, DWORD size) = NULL;
 void (*fBGetFrameBufferInfo)(void *p) = NULL;
@@ -226,6 +244,12 @@ void (*fBGetFrameBufferInfo)(void *p) = NULL;
 u16 readWPAD(void);
 
 int main(int argc, char* argv[]){
+#ifdef HW_RVL
+	/* devkitPro libogc's malloc carries on into MEM2 at its arena's start (0x90002000) once MEM1
+	   is full: over the frame buffers and the ROM cache of Not64's fixed MEM2 layout (MEM2.h).
+	   Above it instead. (libogc's own MEM2 buffers are taken from the arena's top.) */
+	SYS_SetArena2Lo(UNCLAIMED_LO);
+#endif
 	/* INITIALIZE */
 #ifdef DEBUGON
 	//DEBUG_Init(GDBSTUB_DEVICE_TCP,GDBSTUB_DEF_TCPPORT); //Default port is 2828
@@ -265,7 +289,7 @@ int main(int argc, char* argv[]){
 	screenMode		 = SCREENMODE_4x3;
 	videoFormat		 = SYS_GetVideoMode();
 #else
-	count_per_op	 = SYS_GetCoreMultiplier() < 5.0 ? COUNT_PER_OP_2 : COUNT_PER_OP_1;
+	count_per_op	 = getCoreMultiplier() < 5.0 ? COUNT_PER_OP_2 : COUNT_PER_OP_1;
 	screenMode		 = CONF_GetAspectRatio() == CONF_ASPECT_16_9 ? SCREENMODE_16x9_PILLARBOX : SCREENMODE_4x3;
 	videoFormat		 = CONF_GetVideo();
 #endif
@@ -317,31 +341,6 @@ int main(int argc, char* argv[]){
 				fclose(f);
 			}
 #ifdef HW_RVL
-			f = fopen( "fat:/not64/controlD.cfg", "r" );  //attempt to open file
-			if(f) {
-				load_configurations(f, &controller_ExtenmoteGC);		//write out GC controller mappings
-				fclose(f);
-			}
-			f = fopen( "fat:/not64/controlU.cfg", "r" );  //attempt to open file
-			if(f) {
-				load_configurations(f, &controller_ExtenmoteN64);		//write out N64 controller mappings
-				fclose(f);
-			}
-			f = fopen( "fat:/not64/controlS.cfg", "r" );  //attempt to open file
-			if(f) {
-				load_configurations(f, &controller_ExtenmoteSNES);		//write out SNES controller mappings
-				fclose(f);
-			}
-			f = fopen( "fat:/not64/controlF.cfg", "r" );  //attempt to open file
-			if(f) {
-				load_configurations(f, &controller_ExtenmoteNES);		//write out NES controller mappings
-				fclose(f);
-			}
-			f = fopen( "fat:/not64/controlP.cfg", "r" );  //attempt to open file
-			if(f) {
-				load_configurations(f, &controller_WiiUPro);			//write out WiiU Pro controller mappings
-				fclose(f);
-			}
 			f = fopen( "fat:/not64/controlC.cfg", "r" );  //attempt to open file
 			if(f) {
 				load_configurations(f, &controller_Classic);			//write out Classic controller mappings
@@ -364,8 +363,15 @@ int main(int argc, char* argv[]){
 	else /*if((argv[0][0]=='s') || (argv[0][0]=='/'))*/
 #endif
 	{ //assume SD
+#ifdef HW_RVL
+		// Saves and save states go to the USB drive (fat: is USB first on the Wii), kept with the
+		// console's other saves, unless settings.cfg chooses otherwise.
+		nativeSaveDevice = NATIVESAVEDEVICE_FAT;
+		saveStateDevice = SAVESTATEDEVICE_FAT;
+#else
 		nativeSaveDevice = NATIVESAVEDEVICE_SD;
 		saveStateDevice = SAVESTATEDEVICE_SD;
+#endif
 		configFile_file = &saveDir_libfat_Default;
 		if(configFile_init(configFile_file)) {                //only if device initialized ok
 			FILE* f = fopen( "sd:/not64/settings.cfg", "r" );  //attempt to open file
@@ -381,31 +387,6 @@ int main(int argc, char* argv[]){
 				fclose(f);
 			}
 #ifdef HW_RVL
-			f = fopen( "sd:/not64/controlD.cfg", "r" );  //attempt to open file
-			if(f) {
-				load_configurations(f, &controller_ExtenmoteGC);		//write out GC controller mappings
-				fclose(f);
-			}
-			f = fopen( "sd:/not64/controlU.cfg", "r" );  //attempt to open file
-			if(f) {
-				load_configurations(f, &controller_ExtenmoteN64);		//write out N64 controller mappings
-				fclose(f);
-			}
-			f = fopen( "sd:/not64/controlS.cfg", "r" );  //attempt to open file
-			if(f) {
-				load_configurations(f, &controller_ExtenmoteSNES);		//write out SNES controller mappings
-				fclose(f);
-			}
-			f = fopen( "sd:/not64/controlF.cfg", "r" );  //attempt to open file
-			if(f) {
-				load_configurations(f, &controller_ExtenmoteNES);		//write out NES controller mappings
-				fclose(f);
-			}
-			f = fopen( "sd:/not64/controlP.cfg", "r" );  //attempt to open file
-			if(f) {
-				load_configurations(f, &controller_WiiUPro);			//write out WiiU Pro controller mappings
-				fclose(f);
-			}
 			f = fopen( "sd:/not64/controlC.cfg", "r" );  //attempt to open file
 			if(f) {
 				load_configurations(f, &controller_Classic);			//write out Classic controller mappings
@@ -749,6 +730,14 @@ static void Initialise (void){
 	// Init PS GQRs so I can load signed/unsigned chars/shorts as PS values
 	CAST_SetGQR2(GQR_TYPE_U8, 8);
 	CAST_SetGQR3(GQR_TYPE_U16, 16);
+	/* GQR4-7 as libogc-rice's startup (__InitPS) left them: unsigned/signed 8 and 16 bit, unscaled.
+	   The recompiler (QR5, QR7: MIPS-to-PPC.c) and RSP.cpp (GQR7) load through them. devkitPro
+	   libogc's startup clears them all (32-bit floats), and keeps them per thread: this is the
+	   emulation's thread. */
+	CAST_SetGQR4(GQR_TYPE_U8, 0);
+	CAST_SetGQR5(GQR_TYPE_U16, 0);
+	CAST_SetGQR6(GQR_TYPE_S8, 0);
+	CAST_SetGQR7(GQR_TYPE_S16, 0);
 }
 
 void video_mode_init(GXRModeObj *videomode,unsigned int *fb1, unsigned int *fb2)

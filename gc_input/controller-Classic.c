@@ -81,8 +81,6 @@ static button_t buttons[] = {
 	{ 21, LSTICK_L,                   "LS-Left" },
 	{ 22, LSTICK_R,                   "LS-Right" },
 	{ 23, LSTICK_D,                   "LS-Down" },
-	{ 24, WIIU_PRO_CTRL_BUTTON_LS,    "LS" },
-	{ 25, WIIU_PRO_CTRL_BUTTON_RS,    "RS" },
 };
 
 static button_t analog_sources[] = {
@@ -114,21 +112,6 @@ static int checkType(int Control, int type){
 		break;
 	case WPAD_EXP_CLASSIC:
 		controller_Classic.available[Control] = 1;
-		break;
-	case WPAD_EXP_WIIUPRO:
-		controller_WiiUPro.available[Control] = 1;
-		break;
-	case WPAD_EXP_NES:
-		controller_ExtenmoteNES.available[Control] = 1;
-		break;
-	case WPAD_EXP_SNES:
-		controller_ExtenmoteSNES.available[Control] = 1;
-		break;
-	case WPAD_EXP_N64:
-		controller_ExtenmoteN64.available[Control] = 1;
-		break;
-	case WPAD_EXP_GC:
-		controller_ExtenmoteGC.available[Control] = 1;
 		break;
 	}
 
@@ -227,104 +210,12 @@ static int GetKeysCC(int Control, BUTTONS * Keys, controller_config_t* config)
 	return isHeld(config->exit);
 }
 
-static unsigned int getButtonsWUP(wiiu_pro_ctrl_t* controller)
-{
-	unsigned int b = controller->btns;
-
-	float stickX    = getStickValue(&controller->ljs, STICK_X, 1);
-	float stickY    = getStickValue(&controller->ljs, STICK_Y, 1);
-	float substickX = getStickValue(&controller->rjs, STICK_X, 1);
-	float substickY = getStickValue(&controller->rjs, STICK_Y, 1);
-
-	if(stickX    < -.5) b |= LSTICK_L;
-	if(stickX    >  .5) b |= LSTICK_R;
-	if(stickY    >  .5) b |= LSTICK_U;
-	if(stickY    < -.5) b |= LSTICK_D;
-
-	if(substickX < -.5) b |= RSTICK_L;
-	if(substickX >  .5) b |= RSTICK_R;
-	if(substickY >  .5) b |= RSTICK_U;
-	if(substickY < -.5) b |= RSTICK_D;
-
-	return b;
-}
-
-static int availableWUP(int Control){
-	if(checkType(Control, WPAD_EXP_WIIUPRO) != WPAD_EXP_WIIUPRO){
-		controller_WiiUPro.available[Control] = 0;
-		return 0;
-	} else {
-		return 1;
-	}
-}
-
-static int GetKeysWUP(int Control, BUTTONS * Keys, controller_config_t* config)
-{
-	WPADData* wpad = WPAD_Data(Control);
-	BUTTONS* c = Keys;
-	memset(c, 0, sizeof(BUTTONS));
-
-	// Only use a connected wiiu pro controller
-	if(!availableWUP(Control))
-		return 0;
-
-	WPAD_ReadPending(Control, NULL);
-
-	unsigned int b = getButtonsWUP(&wpad->exp.wup);
-	inline int isHeld(button_tp button){
-		return (b & button->mask) == button->mask;
-	}
-
-	c->R_DPAD       = isHeld(config->DR);
-	c->L_DPAD       = isHeld(config->DL);
-	c->D_DPAD       = isHeld(config->DD);
-	c->U_DPAD       = isHeld(config->DU);
-
-	c->START_BUTTON = isHeld(config->START);
-	c->B_BUTTON     = isHeld(config->B);
-	c->A_BUTTON     = isHeld(config->A);
-
-	c->Z_TRIG       = isHeld(config->Z);
-	c->R_TRIG       = isHeld(config->R);
-	c->L_TRIG       = isHeld(config->L);
-
-	c->R_CBUTTON    = isHeld(config->CR);
-	c->L_CBUTTON    = isHeld(config->CL);
-	c->D_CBUTTON    = isHeld(config->CD);
-	c->U_CBUTTON    = isHeld(config->CU);
-
-	if(config->analog->mask == LSTICK_AS_ANALOG){
-		c->X_AXIS = getStickValue(&wpad->exp.wup.ljs, STICK_X, 80);
-		c->Y_AXIS = getStickValue(&wpad->exp.wup.ljs, STICK_Y, 80);
-	} else if(config->analog->mask == RSTICK_AS_ANALOG){
-		c->X_AXIS = getStickValue(&wpad->exp.wup.rjs, STICK_X, 80);
-		c->Y_AXIS = getStickValue(&wpad->exp.wup.rjs, STICK_Y, 80);
-	} else if(config->analog->mask == BUTTON_AS_ANALOG){
-		if(b & WIIU_PRO_CTRL_BUTTON_RIGHT)
-			c->X_AXIS = +80;
-		else if(b & WIIU_PRO_CTRL_BUTTON_LEFT)
-			c->X_AXIS = -80;
-		if(b & WIIU_PRO_CTRL_BUTTON_UP)
-			c->Y_AXIS = +80;
-		else if(b & WIIU_PRO_CTRL_BUTTON_DOWN)
-			c->Y_AXIS = -80;
-	}
-	if(config->inverted & 2) c->X_AXIS = -c->X_AXIS;
-	if(config->inverted & 1) c->Y_AXIS = -c->Y_AXIS;
-
-	// Return whether the exit button(s) are pressed. Home (the PS button of a
-	// DS4 under fakemote) always opens the menu, on the Classic Controller
-	// or on the Wii Remote it's plugged into.
-	if((b & CLASSIC_CTRL_BUTTON_HOME) || (wpad->btns_h & WPAD_BUTTON_HOME)) return 1;
-	return isHeld(config->exit);
-}
-
 static void pause(int Control){
 	WPAD_Rumble(Control, 0);
 }
 
 static void resume(int Control){
-	WPAD_SetDataFormat(Control, WPAD_FMT_BTNS_IR);
+	WPAD_SetDataFormat(Control, WPAD_FMT_BTNS_ACC_IR);
 }
 
 static void rumble(int Control, int rumble){
@@ -336,11 +227,11 @@ static void configure(int Control, controller_config_t* config){
 }
 
 static void assign(int p, int v){
-	WPAD_ControlLed(p, WPAD_LED_1 << v);
+	// libogc-rice lit the player's LED here (WPAD_ControlLed): devkitPro libogc has no call
+	// for it, so the Wii Remote keeps the LED it was given when it connected
 }
 
 static void refreshAvailableCC(void);
-static void refreshAvailableWUP(void);
 
 controller_t controller_Classic =
 	{ 'C',
@@ -378,52 +269,9 @@ controller_t controller_Classic =
 	  }
 	 };
 
-controller_t controller_WiiUPro =
-	{ 'P',
-	  GetKeysWUP,
-	  configure,
-	  assign,
-	  pause,
-	  resume,
-	  rumble,
-	  refreshAvailableWUP,
-	  {0, 0, 0, 0},
-	  sizeof(buttons)/sizeof(buttons[0]),
-	  buttons,
-	  sizeof(analog_sources)/sizeof(analog_sources[0]),
-	  analog_sources,
-	  sizeof(menu_combos)/sizeof(menu_combos[0]),
-	  menu_combos,
-	  { .DU       = &buttons[1],  // D-Pad Up
-	    .DL       = &buttons[2],  // D-Pad Left
-	    .DR       = &buttons[3],  // D-Pad Right
-	    .DD       = &buttons[4],  // D-Pad Down
-	    .Z        = &buttons[7],  // Left Z
-	    .L        = &buttons[6],  // Right Trigger
-	    .R        = &buttons[8],  // Right Z
-	    .A        = &buttons[9],  // A
-	    .B        = &buttons[10], // B
-	    .START    = &buttons[13], // +
-	    .CU       = &buttons[16], // Right Stick Up
-	    .CL       = &buttons[17], // Right Stick Left
-	    .CR       = &buttons[18], // Right Stick Right
-	    .CD       = &buttons[19], // Right Stick Down
-	    .analog   = &analog_sources[0],
-	    .exit     = &menu_combos[2],
-	    .inverted = 0,
-	  }
-	 };
-
 static void refreshAvailableCC(void){
 	int i;
 	for(i=0; i<4; ++i){
 		availableCC(i);
-	}
-}
-
-static void refreshAvailableWUP(void){
-	int i;
-	for(i=0; i<4; ++i){
-		availableWUP(i);
 	}
 }

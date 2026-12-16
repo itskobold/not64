@@ -592,9 +592,9 @@ static int SLTI(MIPS_instr mips){
 
 	GEN_CMPI(ppc, CR0, rs, immed);
 	set_next_dst(ppc);
-	GEN_MFCR(ppc, R2);
+	GEN_MFCR(ppc, DYNAREG_TEMP);
 	set_next_dst(ppc);
-	GEN_RLWINM(ppc, rt, R2, 1, 31, 31);
+	GEN_RLWINM(ppc, rt, DYNAREG_TEMP, 1, 31, 31);
 	set_next_dst(ppc);
 
 	return CONVERT_SUCCESS;
@@ -3024,9 +3024,9 @@ static int DSLLV(MIPS_instr mips){
 	RegMapping rd = mapConstant64New(_rd, isRegisterConstant(_rt) && isRegisterConstant(_rs));
 	setRegisterConstant64(_rd, (unsigned long long)getRegisterConstant64(_rt) << (getRegisterConstant(_rs) & 0x3F));
 
-	GEN_CLRLWI(ppc, R2, rs, 26);
+	GEN_CLRLWI(ppc, DYNAREG_TEMP, rs, 26);
 	set_next_dst(ppc);
-	GEN_SUBIC_(ppc, R0, R2, 32);
+	GEN_SUBIC_(ppc, R0, DYNAREG_TEMP, 32);
 	set_next_dst(ppc);
 	GEN_BLT(ppc, CR0, 4, 0, 0);
 	set_next_dst(ppc);
@@ -3036,13 +3036,13 @@ static int DSLLV(MIPS_instr mips){
 	set_next_dst(ppc);
 	GEN_B(ppc, 6, 0, 0);
 	set_next_dst(ppc);
-	GEN_SUBFIC(ppc, R0, R2, 32);
+	GEN_SUBFIC(ppc, R0, DYNAREG_TEMP, 32);
 	set_next_dst(ppc);
-	GEN_SLW(ppc, rd.hi, rt.hi, R2);
+	GEN_SLW(ppc, rd.hi, rt.hi, DYNAREG_TEMP);
 	set_next_dst(ppc);
 	GEN_SRW(ppc, R0, rt.lo, R0);
 	set_next_dst(ppc);
-	GEN_SLW(ppc, rd.lo, rt.lo, R2);
+	GEN_SLW(ppc, rd.lo, rt.lo, DYNAREG_TEMP);
 	set_next_dst(ppc);
 	GEN_OR(ppc, rd.hi, rd.hi, R0);
 	set_next_dst(ppc);
@@ -3065,9 +3065,9 @@ static int DSRLV(MIPS_instr mips){
 	RegMapping rd = mapConstant64New(_rd, isRegisterConstant(_rt) && isRegisterConstant(_rs));
 	setRegisterConstant64(_rd, (unsigned long long)getRegisterConstant64(_rt) >> (getRegisterConstant(_rs) & 0x3F));
 
-	GEN_CLRLWI(ppc, R2, rs, 26);
+	GEN_CLRLWI(ppc, DYNAREG_TEMP, rs, 26);
 	set_next_dst(ppc);
-	GEN_SUBIC_(ppc, R0, R2, 32);
+	GEN_SUBIC_(ppc, R0, DYNAREG_TEMP, 32);
 	set_next_dst(ppc);
 	GEN_BLT(ppc, CR0, 4, 0, 0);
 	set_next_dst(ppc);
@@ -3077,13 +3077,13 @@ static int DSRLV(MIPS_instr mips){
 	set_next_dst(ppc);
 	GEN_B(ppc, 6, 0, 0);
 	set_next_dst(ppc);
-	GEN_SUBFIC(ppc, R0, R2, 32);
+	GEN_SUBFIC(ppc, R0, DYNAREG_TEMP, 32);
 	set_next_dst(ppc);
-	GEN_SRW(ppc, rd.lo, rt.lo, R2);
+	GEN_SRW(ppc, rd.lo, rt.lo, DYNAREG_TEMP);
 	set_next_dst(ppc);
 	GEN_SLW(ppc, R0, rt.hi, R0);
 	set_next_dst(ppc);
-	GEN_SRW(ppc, rd.hi, rt.hi, R2);
+	GEN_SRW(ppc, rd.hi, rt.hi, DYNAREG_TEMP);
 	set_next_dst(ppc);
 	GEN_OR(ppc, rd.lo, rd.lo, R0);
 	set_next_dst(ppc);
@@ -3106,9 +3106,9 @@ static int DSRAV(MIPS_instr mips){
 	RegMapping rd = mapConstant64New(_rd, isRegisterConstant(_rt) && isRegisterConstant(_rs));
 	setRegisterConstant64(_rd, getRegisterConstant64(_rt) >> (getRegisterConstant(_rs) & 0x3F));
 
-	GEN_CLRLWI(ppc, R2, rs, 26);
+	GEN_CLRLWI(ppc, DYNAREG_TEMP, rs, 26);
 	set_next_dst(ppc);
-	GEN_SUBIC_(ppc, R0, R2, 32);
+	GEN_SUBIC_(ppc, R0, DYNAREG_TEMP, 32);
 	set_next_dst(ppc);
 	GEN_BLT(ppc, CR0, 4, 0, 0);
 	set_next_dst(ppc);
@@ -3118,13 +3118,13 @@ static int DSRAV(MIPS_instr mips){
 	set_next_dst(ppc);
 	GEN_B(ppc, 6, 0, 0);
 	set_next_dst(ppc);
-	GEN_SUBFIC(ppc, R0, R2, 32);
+	GEN_SUBFIC(ppc, R0, DYNAREG_TEMP, 32);
 	set_next_dst(ppc);
-	GEN_SRW(ppc, rd.lo, rt.lo, R2);
+	GEN_SRW(ppc, rd.lo, rt.lo, DYNAREG_TEMP);
 	set_next_dst(ppc);
 	GEN_SLW(ppc, R0, rt.hi, R0);
 	set_next_dst(ppc);
-	GEN_SRAW(ppc, rd.hi, rt.hi, R2);
+	GEN_SRAW(ppc, rd.hi, rt.hi, DYNAREG_TEMP);
 	set_next_dst(ppc);
 	GEN_OR(ppc, rd.lo, rd.lo, R0);
 	set_next_dst(ppc);
@@ -3664,9 +3664,9 @@ static int SLT(MIPS_instr mips){
 
 	GEN_CMP(ppc, CR0, rs, rt);
 	set_next_dst(ppc);
-	GEN_MFCR(ppc, R2);
+	GEN_MFCR(ppc, DYNAREG_TEMP);
 	set_next_dst(ppc);
-	GEN_RLWINM(ppc, rd, R2, 1, 31, 31);
+	GEN_RLWINM(ppc, rd, DYNAREG_TEMP, 1, 31, 31);
 	set_next_dst(ppc);
 
 	return CONVERT_SUCCESS;
@@ -4036,10 +4036,10 @@ static int MFC1(MIPS_instr mips){
 	flushFPR(fs);
 
 	// r2 = reg_cop1_simple[fs]
-	GEN_LWZ(ppc, R2, SDAREL(reg_cop1_simple) + fs*4, R13);
+	GEN_LWZ(ppc, DYNAREG_TEMP, SDAREL(reg_cop1_simple) + fs*4, R13);
 	set_next_dst(ppc);
 	// rt = *r2
-	GEN_LWZ(ppc, rt, 0, R2);
+	GEN_LWZ(ppc, rt, 0, DYNAREG_TEMP);
 	set_next_dst(ppc);
 
 	return CONVERT_SUCCESS;
@@ -4060,13 +4060,13 @@ static int DMFC1(MIPS_instr mips){
 	flushFPR(fs);
 
 	// r2 = reg_cop1_double[fs]
-	GEN_LWZ(ppc, R2, SDAREL(reg_cop1_double) + fs*4, R13);
+	GEN_LWZ(ppc, DYNAREG_TEMP, SDAREL(reg_cop1_double) + fs*4, R13);
 	set_next_dst(ppc);
 	// rt[hi] = *r2
-	GEN_LWZ(ppc, rt.hi, 0, R2);
+	GEN_LWZ(ppc, rt.hi, 0, DYNAREG_TEMP);
 	set_next_dst(ppc);
 	// rt[lo] = *(r2+4)
-	GEN_LWZ(ppc, rt.lo, 4, R2);
+	GEN_LWZ(ppc, rt.lo, 4, DYNAREG_TEMP);
 	set_next_dst(ppc);
 
 	return CONVERT_SUCCESS;
@@ -4112,10 +4112,10 @@ static int MTC1(MIPS_instr mips){
 	invalidateFPR(fs);
 
 	// r2 = reg_cop1_simple[fs]
-	GEN_LWZ(ppc, R2, SDAREL(reg_cop1_simple) + fs*4, R13);
+	GEN_LWZ(ppc, DYNAREG_TEMP, SDAREL(reg_cop1_simple) + fs*4, R13);
 	set_next_dst(ppc);
 	// *r2 = rt
-	GEN_STW(ppc, rt, 0, R2);
+	GEN_STW(ppc, rt, 0, DYNAREG_TEMP);
 	set_next_dst(ppc);
 
 	return CONVERT_SUCCESS;
@@ -4135,11 +4135,11 @@ static int DMTC1(MIPS_instr mips){
 	int fs = MIPS_GET_FS(mips);
 	invalidateFPR(fs);
 
-	GEN_LWZ(ppc, R2, SDAREL(reg_cop1_double) + fs*4, R13);
+	GEN_LWZ(ppc, DYNAREG_TEMP, SDAREL(reg_cop1_double) + fs*4, R13);
 	set_next_dst(ppc);
-	GEN_STW(ppc, rt.hi, 0, R2);
+	GEN_STW(ppc, rt.hi, 0, DYNAREG_TEMP);
 	set_next_dst(ppc);
-	GEN_STW(ppc, rt.lo, 4, R2);
+	GEN_STW(ppc, rt.lo, 4, DYNAREG_TEMP);
 	set_next_dst(ppc);
 
 	return CONVERT_SUCCESS;
@@ -4411,19 +4411,19 @@ static int ROUND_L_FP(MIPS_instr mips, int dbl){
 	set_next_dst(ppc);
 
 	// r2 = reg_cop1_double[fd]
-	GEN_LWZ(ppc, R2, SDAREL(reg_cop1_double) + fd*4, R13);
+	GEN_LWZ(ppc, DYNAREG_TEMP, SDAREL(reg_cop1_double) + fd*4, R13);
 	set_next_dst(ppc);
 	// Load old LR
 	GEN_LWZ(ppc, R0, DYNAOFF_LR, R1);
 	set_next_dst(ppc);
 	// stw r3, 0(r2)
-	GEN_STW(ppc, R3, 0, R2);
+	GEN_STW(ppc, R3, 0, DYNAREG_TEMP);
 	set_next_dst(ppc);
 	// Restore LR
 	GEN_MTLR(ppc, R0);
 	set_next_dst(ppc);
 	// stw r4, 4(r2)
-	GEN_STW(ppc, R4, 4, R2);
+	GEN_STW(ppc, R4, 4, DYNAREG_TEMP);
 	set_next_dst(ppc);
 
 	return CONVERT_SUCCESS;
@@ -4453,19 +4453,19 @@ static int TRUNC_L_FP(MIPS_instr mips, int dbl){
 	set_next_dst(ppc);
 
 	// r2 = reg_cop1_double[fd]
-	GEN_LWZ(ppc, R2, SDAREL(reg_cop1_double) + fd*4, R13);
+	GEN_LWZ(ppc, DYNAREG_TEMP, SDAREL(reg_cop1_double) + fd*4, R13);
 	set_next_dst(ppc);
 	// Load old LR
 	GEN_LWZ(ppc, R0, DYNAOFF_LR, R1);
 	set_next_dst(ppc);
 	// stw r3, 0(r2)
-	GEN_STW(ppc, R3, 0, R2);
+	GEN_STW(ppc, R3, 0, DYNAREG_TEMP);
 	set_next_dst(ppc);
 	// Restore LR
 	GEN_MTLR(ppc, R0);
 	set_next_dst(ppc);
 	// stw r4, 4(r2)
-	GEN_STW(ppc, R4, 4, R2);
+	GEN_STW(ppc, R4, 4, DYNAREG_TEMP);
 	set_next_dst(ppc);
 
 	return CONVERT_SUCCESS;
@@ -4498,19 +4498,19 @@ static int CEIL_L_FP(MIPS_instr mips, int dbl){
 	set_next_dst(ppc);
 
 	// r2 = reg_cop1_double[fd]
-	GEN_LWZ(ppc, R2, SDAREL(reg_cop1_double) + fd*4, R13);
+	GEN_LWZ(ppc, DYNAREG_TEMP, SDAREL(reg_cop1_double) + fd*4, R13);
 	set_next_dst(ppc);
 	// Load old LR
 	GEN_LWZ(ppc, R0, DYNAOFF_LR, R1);
 	set_next_dst(ppc);
 	// stw r3, 0(r2)
-	GEN_STW(ppc, R3, 0, R2);
+	GEN_STW(ppc, R3, 0, DYNAREG_TEMP);
 	set_next_dst(ppc);
 	// Restore LR
 	GEN_MTLR(ppc, R0);
 	set_next_dst(ppc);
 	// stw r4, 4(r2)
-	GEN_STW(ppc, R4, 4, R2);
+	GEN_STW(ppc, R4, 4, DYNAREG_TEMP);
 	set_next_dst(ppc);
 
 	return CONVERT_SUCCESS;
@@ -4543,19 +4543,19 @@ static int FLOOR_L_FP(MIPS_instr mips, int dbl){
 	set_next_dst(ppc);
 
 	// r2 = reg_cop1_double[fd]
-	GEN_LWZ(ppc, R2, SDAREL(reg_cop1_double) + fd*4, R13);
+	GEN_LWZ(ppc, DYNAREG_TEMP, SDAREL(reg_cop1_double) + fd*4, R13);
 	set_next_dst(ppc);
 	// Load old LR
 	GEN_LWZ(ppc, R0, DYNAOFF_LR, R1);
 	set_next_dst(ppc);
 	// stw r3, 0(r2)
-	GEN_STW(ppc, R3, 0, R2);
+	GEN_STW(ppc, R3, 0, DYNAREG_TEMP);
 	set_next_dst(ppc);
 	// Restore LR
 	GEN_MTLR(ppc, R0);
 	set_next_dst(ppc);
 	// stw r4, 4(r2)
-	GEN_STW(ppc, R4, 4, R2);
+	GEN_STW(ppc, R4, 4, DYNAREG_TEMP);
 	set_next_dst(ppc);
 
 	return CONVERT_SUCCESS;
@@ -4777,19 +4777,19 @@ static int CVT_L_FP(MIPS_instr mips, int dbl){
 	set_next_dst(ppc);
 
 	// r2 = reg_cop1_double[fd]
-	GEN_LWZ(ppc, R2, SDAREL(reg_cop1_double) + fd*4, R13);
+	GEN_LWZ(ppc, DYNAREG_TEMP, SDAREL(reg_cop1_double) + fd*4, R13);
 	set_next_dst(ppc);
 	// Load old LR
 	GEN_LWZ(ppc, R0, DYNAOFF_LR, R1);
 	set_next_dst(ppc);
 	// stw r3, 0(r2)
-	GEN_STW(ppc, R3, 0, R2);
+	GEN_STW(ppc, R3, 0, DYNAREG_TEMP);
 	set_next_dst(ppc);
 	// Restore LR
 	GEN_MTLR(ppc, R0);
 	set_next_dst(ppc);
 	// stw r4, 4(r2)
-	GEN_STW(ppc, R4, 4, R2);
+	GEN_STW(ppc, R4, 4, DYNAREG_TEMP);
 	set_next_dst(ppc);
 
 	return CONVERT_SUCCESS;
@@ -4836,9 +4836,9 @@ static int C_UN_FP(MIPS_instr mips, int dbl){
 	set_next_dst(ppc);
 	GEN_LWZ(ppc, R0, SDAREL(FCR31), R13);
 	set_next_dst(ppc);
-	GEN_MFCR(ppc, R2);
+	GEN_MFCR(ppc, DYNAREG_TEMP);
 	set_next_dst(ppc);
-	GEN_RLWIMI(ppc, R0, R2, 31, 8, 8);
+	GEN_RLWIMI(ppc, R0, DYNAREG_TEMP, 31, 8, 8);
 	set_next_dst(ppc);
 	GEN_STW(ppc, R0, SDAREL(FCR31), R13);
 	set_next_dst(ppc);
@@ -4863,9 +4863,9 @@ static int C_EQ_FP(MIPS_instr mips, int dbl){
 	set_next_dst(ppc);
 	GEN_LWZ(ppc, R0, SDAREL(FCR31), R13);
 	set_next_dst(ppc);
-	GEN_MFCR(ppc, R2);
+	GEN_MFCR(ppc, DYNAREG_TEMP);
 	set_next_dst(ppc);
-	GEN_RLWIMI(ppc, R0, R2, 30, 8, 8);
+	GEN_RLWIMI(ppc, R0, DYNAREG_TEMP, 30, 8, 8);
 	set_next_dst(ppc);
 	GEN_STW(ppc, R0, SDAREL(FCR31), R13);
 	set_next_dst(ppc);
@@ -4892,9 +4892,9 @@ static int C_UEQ_FP(MIPS_instr mips, int dbl){
 	set_next_dst(ppc);
 	GEN_CROR(ppc, CR1*4+2, CR1*4+3, CR1*4+2);
 	set_next_dst(ppc);
-	GEN_MFCR(ppc, R2);
+	GEN_MFCR(ppc, DYNAREG_TEMP);
 	set_next_dst(ppc);
-	GEN_RLWIMI(ppc, R0, R2, 30, 8, 8);
+	GEN_RLWIMI(ppc, R0, DYNAREG_TEMP, 30, 8, 8);
 	set_next_dst(ppc);
 	GEN_STW(ppc, R0, SDAREL(FCR31), R13);
 	set_next_dst(ppc);
@@ -4919,9 +4919,9 @@ static int C_OLT_FP(MIPS_instr mips, int dbl){
 	set_next_dst(ppc);
 	GEN_LWZ(ppc, R0, SDAREL(FCR31), R13);
 	set_next_dst(ppc);
-	GEN_MFCR(ppc, R2);
+	GEN_MFCR(ppc, DYNAREG_TEMP);
 	set_next_dst(ppc);
-	GEN_RLWIMI(ppc, R0, R2, 28, 8, 8);
+	GEN_RLWIMI(ppc, R0, DYNAREG_TEMP, 28, 8, 8);
 	set_next_dst(ppc);
 	GEN_STW(ppc, R0, SDAREL(FCR31), R13);
 	set_next_dst(ppc);
@@ -4948,9 +4948,9 @@ static int C_ULT_FP(MIPS_instr mips, int dbl){
 	set_next_dst(ppc);
 	GEN_CROR(ppc, CR1*4+0, CR1*4+3, CR1*4+0);
 	set_next_dst(ppc);
-	GEN_MFCR(ppc, R2);
+	GEN_MFCR(ppc, DYNAREG_TEMP);
 	set_next_dst(ppc);
-	GEN_RLWIMI(ppc, R0, R2, 28, 8, 8);
+	GEN_RLWIMI(ppc, R0, DYNAREG_TEMP, 28, 8, 8);
 	set_next_dst(ppc);
 	GEN_STW(ppc, R0, SDAREL(FCR31), R13);
 	set_next_dst(ppc);
@@ -4977,9 +4977,9 @@ static int C_OLE_FP(MIPS_instr mips, int dbl){
 	set_next_dst(ppc);
 	GEN_CRNOR(ppc, CR1*4+2, CR1*4+3, CR1*4+1);
 	set_next_dst(ppc);
-	GEN_MFCR(ppc, R2);
+	GEN_MFCR(ppc, DYNAREG_TEMP);
 	set_next_dst(ppc);
-	GEN_RLWIMI(ppc, R0, R2, 30, 8, 8);
+	GEN_RLWIMI(ppc, R0, DYNAREG_TEMP, 30, 8, 8);
 	set_next_dst(ppc);
 	GEN_STW(ppc, R0, SDAREL(FCR31), R13);
 	set_next_dst(ppc);
@@ -5006,9 +5006,9 @@ static int C_ULE_FP(MIPS_instr mips, int dbl){
 	set_next_dst(ppc);
 	GEN_CRORC(ppc, CR1*4+2, CR1*4+3, CR1*4+1);
 	set_next_dst(ppc);
-	GEN_MFCR(ppc, R2);
+	GEN_MFCR(ppc, DYNAREG_TEMP);
 	set_next_dst(ppc);
-	GEN_RLWIMI(ppc, R0, R2, 30, 8, 8);
+	GEN_RLWIMI(ppc, R0, DYNAREG_TEMP, 30, 8, 8);
 	set_next_dst(ppc);
 	GEN_STW(ppc, R0, SDAREL(FCR31), R13);
 	set_next_dst(ppc);
@@ -5079,9 +5079,9 @@ static int C_SEQ_FP(MIPS_instr mips, int dbl){
 	set_next_dst(ppc);
 	GEN_LWZ(ppc, R0, SDAREL(FCR31), R13);
 	set_next_dst(ppc);
-	GEN_MFCR(ppc, R2);
+	GEN_MFCR(ppc, DYNAREG_TEMP);
 	set_next_dst(ppc);
-	GEN_RLWIMI(ppc, R0, R2, 30, 8, 8);
+	GEN_RLWIMI(ppc, R0, DYNAREG_TEMP, 30, 8, 8);
 	set_next_dst(ppc);
 	GEN_STW(ppc, R0, SDAREL(FCR31), R13);
 	set_next_dst(ppc);
@@ -5106,9 +5106,9 @@ static int C_NGL_FP(MIPS_instr mips, int dbl){
 	set_next_dst(ppc);
 	GEN_LWZ(ppc, R0, SDAREL(FCR31), R13);
 	set_next_dst(ppc);
-	GEN_MFCR(ppc, R2);
+	GEN_MFCR(ppc, DYNAREG_TEMP);
 	set_next_dst(ppc);
-	GEN_RLWIMI(ppc, R0, R2, 30, 8, 8);
+	GEN_RLWIMI(ppc, R0, DYNAREG_TEMP, 30, 8, 8);
 	set_next_dst(ppc);
 	GEN_STW(ppc, R0, SDAREL(FCR31), R13);
 	set_next_dst(ppc);
@@ -5133,9 +5133,9 @@ static int C_LT_FP(MIPS_instr mips, int dbl){
 	set_next_dst(ppc);
 	GEN_LWZ(ppc, R0, SDAREL(FCR31), R13);
 	set_next_dst(ppc);
-	GEN_MFCR(ppc, R2);
+	GEN_MFCR(ppc, DYNAREG_TEMP);
 	set_next_dst(ppc);
-	GEN_RLWIMI(ppc, R0, R2, 28, 8, 8);
+	GEN_RLWIMI(ppc, R0, DYNAREG_TEMP, 28, 8, 8);
 	set_next_dst(ppc);
 	GEN_STW(ppc, R0, SDAREL(FCR31), R13);
 	set_next_dst(ppc);
@@ -5160,9 +5160,9 @@ static int C_NGE_FP(MIPS_instr mips, int dbl){
 	set_next_dst(ppc);
 	GEN_LWZ(ppc, R0, SDAREL(FCR31), R13);
 	set_next_dst(ppc);
-	GEN_MFCR(ppc, R2);
+	GEN_MFCR(ppc, DYNAREG_TEMP);
 	set_next_dst(ppc);
-	GEN_RLWIMI(ppc, R0, R2, 28, 8, 8);
+	GEN_RLWIMI(ppc, R0, DYNAREG_TEMP, 28, 8, 8);
 	set_next_dst(ppc);
 	GEN_STW(ppc, R0, SDAREL(FCR31), R13);
 	set_next_dst(ppc);
@@ -5189,9 +5189,9 @@ static int C_LE_FP(MIPS_instr mips, int dbl){
 	set_next_dst(ppc);
 	GEN_CRNOR(ppc, CR1*4+2, CR1*4+3, CR1*4+1);
 	set_next_dst(ppc);
-	GEN_MFCR(ppc, R2);
+	GEN_MFCR(ppc, DYNAREG_TEMP);
 	set_next_dst(ppc);
-	GEN_RLWIMI(ppc, R0, R2, 30, 8, 8);
+	GEN_RLWIMI(ppc, R0, DYNAREG_TEMP, 30, 8, 8);
 	set_next_dst(ppc);
 	GEN_STW(ppc, R0, SDAREL(FCR31), R13);
 	set_next_dst(ppc);
@@ -5218,9 +5218,9 @@ static int C_NGT_FP(MIPS_instr mips, int dbl){
 	set_next_dst(ppc);
 	GEN_CRNOR(ppc, CR1*4+2, CR1*4+3, CR1*4+1);
 	set_next_dst(ppc);
-	GEN_MFCR(ppc, R2);
+	GEN_MFCR(ppc, DYNAREG_TEMP);
 	set_next_dst(ppc);
-	GEN_RLWIMI(ppc, R0, R2, 30, 8, 8);
+	GEN_RLWIMI(ppc, R0, DYNAREG_TEMP, 30, 8, 8);
 	set_next_dst(ppc);
 	GEN_STW(ppc, R0, SDAREL(FCR31), R13);
 	set_next_dst(ppc);
@@ -5271,13 +5271,13 @@ static int CVT_FP_W(MIPS_instr mips, int dbl){
 	int fd = mapFPRNew( MIPS_GET_FD(mips), dbl );
 	int tmp = mapFPRTemp();
 
-	GEN_LWZ(ppc, R2, SDAREL(reg_cop1_simple) + fs*4, R13);
+	GEN_LWZ(ppc, DYNAREG_TEMP, SDAREL(reg_cop1_simple) + fs*4, R13);
 	set_next_dst(ppc);
 	GEN_LFS(ppc, F0, SDAREL(two16), R13);
 	set_next_dst(ppc);
-	GEN_PSQ_L(ppc, fd, 0, R2, QR7);
+	GEN_PSQ_L(ppc, fd, 0, DYNAREG_TEMP, QR7);
 	set_next_dst(ppc);
-	GEN_PSQ_L(ppc, tmp, 2, R2, QR5);
+	GEN_PSQ_L(ppc, tmp, 2, DYNAREG_TEMP, QR5);
 	set_next_dst(ppc);
 	GEN_FMADD(ppc, fd, fd, F0, tmp, dbl);
 	set_next_dst(ppc);
@@ -5311,21 +5311,21 @@ static int CVT_FP_L(MIPS_instr mips, int dbl){
 	int fd = mapFPRNew( MIPS_GET_FD(mips), dbl );
 	int tmp = mapFPRTemp();
 
-	GEN_LWZ(ppc, R2, SDAREL(reg_cop1_double) + fs*4, R13);
+	GEN_LWZ(ppc, DYNAREG_TEMP, SDAREL(reg_cop1_double) + fs*4, R13);
 	set_next_dst(ppc);
 	GEN_LFS(ppc, F0, SDAREL(two16), R13);
 	set_next_dst(ppc);
-	GEN_PSQ_L(ppc, fd, 0, R2, QR7);
+	GEN_PSQ_L(ppc, fd, 0, DYNAREG_TEMP, QR7);
 	set_next_dst(ppc);
-	GEN_PSQ_L(ppc, tmp, 2, R2, QR5);
-	set_next_dst(ppc);
-	GEN_FMADD(ppc, fd, fd, F0, tmp, dbl);
-	set_next_dst(ppc);
-	GEN_PSQ_L(ppc, tmp, 4, R2, QR5);
+	GEN_PSQ_L(ppc, tmp, 2, DYNAREG_TEMP, QR5);
 	set_next_dst(ppc);
 	GEN_FMADD(ppc, fd, fd, F0, tmp, dbl);
 	set_next_dst(ppc);
-	GEN_PSQ_L(ppc, tmp, 6, R2, QR5);
+	GEN_PSQ_L(ppc, tmp, 4, DYNAREG_TEMP, QR5);
+	set_next_dst(ppc);
+	GEN_FMADD(ppc, fd, fd, F0, tmp, dbl);
+	set_next_dst(ppc);
+	GEN_PSQ_L(ppc, tmp, 6, DYNAREG_TEMP, QR5);
 	set_next_dst(ppc);
 	GEN_FMADD(ppc, fd, fd, F0, tmp, dbl);
 	set_next_dst(ppc);
@@ -5432,11 +5432,11 @@ static void genJumpTo(unsigned int loc, unsigned int type){
 		set_next_dst(PPC_NOP);
 		set_next_dst(PPC_NOP);
 		// Make this function the LRU
-		GEN_LWZ(ppc, R2, SDAREL(nextLRU), R13);
+		GEN_LWZ(ppc, DYNAREG_TEMP, SDAREL(nextLRU), R13);
 		set_next_dst(ppc);
-		GEN_STW(ppc, R2, offsetof(PowerPC_func, lru), DYNAREG_FUNC);
+		GEN_STW(ppc, DYNAREG_TEMP, offsetof(PowerPC_func, lru), DYNAREG_FUNC);
 		set_next_dst(ppc);
-		GEN_ADDI(ppc, R0, R2, 1);
+		GEN_ADDI(ppc, R0, DYNAREG_TEMP, 1);
 		set_next_dst(ppc);
 		GEN_STW(ppc, R0, SDAREL(nextLRU), R13);
 		set_next_dst(ppc);
@@ -5462,22 +5462,22 @@ static void genUpdateCount(int checkCount){
 #ifndef COMPARE_CORE
 	// Dynarec inlined code equivalent:
 	// lis    r2,  pc >> 16
-	GEN_LIS(ppc, R2, (get_src_pc()+4)>>16);
+	GEN_LIS(ppc, DYNAREG_TEMP, (get_src_pc()+4)>>16);
 	set_next_dst(ppc);
 	// lwz    r0,  0(&last_addr)     // r0 = last_addr
 	GEN_LWZ(ppc, R0, SDAREL(last_addr), R13);
 	set_next_dst(ppc);
 	// ori    r2,  r2,  pc & 0xffff  // r2 = pc
-	GEN_ORI(ppc, R2, R2, get_src_pc()+4);
+	GEN_ORI(ppc, DYNAREG_TEMP, DYNAREG_TEMP, get_src_pc()+4);
 	set_next_dst(ppc);
 	// stw    r2,  0(&last_addr)     // last_addr = pc
-	GEN_STW(ppc, R2, SDAREL(last_addr), R13);
+	GEN_STW(ppc, DYNAREG_TEMP, SDAREL(last_addr), R13);
 	set_next_dst(ppc);
 	// subf   r0,  r0,  r2           // r0 = pc - last_addr
-	GEN_SUBF(ppc, R0, R0, R2);
+	GEN_SUBF(ppc, R0, R0, DYNAREG_TEMP);
 	set_next_dst(ppc);
 	// lwz    r2,  9*4(reg_cop0)     // r2 = Count
-	GEN_LWZ(ppc, R2, SDAREL(Count), R13);
+	GEN_LWZ(ppc, DYNAREG_TEMP, SDAREL(Count), R13);
 	set_next_dst(ppc);
 	// srwi r0, r0, 2                // r0 = (pc - last_addr) >> 2
 	GEN_SRWI(ppc, R0, R0, 2);
@@ -5486,11 +5486,11 @@ static void genUpdateCount(int checkCount){
 	GEN_MULLI(ppc, R0, R0, count_per_op);
 	set_next_dst(ppc);
 	// add    r0,  r0,  r2           // r0 += Count
-	GEN_ADD(ppc, R0, R0, R2);
+	GEN_ADD(ppc, R0, R0, DYNAREG_TEMP);
 	set_next_dst(ppc);
 	if(checkCount){
 		// lwz    r2,  0(&next_interupt) // r2 = next_interupt
-		GEN_LWZ(ppc, R2, SDAREL(next_interupt), R13);
+		GEN_LWZ(ppc, DYNAREG_TEMP, SDAREL(next_interupt), R13);
 		set_next_dst(ppc);
 	}
 	// stw    r0,  9*4(reg_cop0)    // Count = r0
@@ -5498,7 +5498,7 @@ static void genUpdateCount(int checkCount){
 	set_next_dst(ppc);
 	if(checkCount){
 		// cmpl   cr3,  r2,  r0  // cr3 = next_interupt ? Count
-		GEN_CMPL(ppc, CR3, R2, R0);
+		GEN_CMPL(ppc, CR3, DYNAREG_TEMP, R0);
 		set_next_dst(ppc);
 	}
 #else
@@ -5655,12 +5655,12 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					for(i = 0; i < count; i++){
 						int rt = mapRegisterNew(_rt + i, 1);
 						if(i == 0){
-							GEN_LIS(ppc, R2, extractUpper16(address));
+							GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
 							set_next_dst(ppc);
-							GEN_LWZU(ppc, rt, extractLower16(address), R2);
+							GEN_LWZU(ppc, rt, extractLower16(address), DYNAREG_TEMP);
 							set_next_dst(ppc);
 						} else {
-							GEN_LWZ(ppc, rt, i*4, R2);
+							GEN_LWZ(ppc, rt, i*4, DYNAREG_TEMP);
 							set_next_dst(ppc);
 						}
 					}
@@ -5672,12 +5672,12 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					for(i = 0; i < count; i++){
 						int rt = mapRegisterNew(_rt + i, 1);
 						if(i == 0){
-							GEN_LIS(ppc, R2, extractUpper16(address));
+							GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
 							set_next_dst(ppc);
-							GEN_LWZU(ppc, rt, extractLower16(address), R2);
+							GEN_LWZU(ppc, rt, extractLower16(address), DYNAREG_TEMP);
 							set_next_dst(ppc);
 						} else {
-							GEN_LWZ(ppc, rt, i*4, R2);
+							GEN_LWZ(ppc, rt, i*4, DYNAREG_TEMP);
 							set_next_dst(ppc);
 						}
 					}
@@ -5689,12 +5689,12 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					for(i = 0; i < count; i++){
 						int rt = mapRegisterNew(_rt + i, 0);
 						if(i == 0){
-							GEN_LIS(ppc, R2, extractUpper16(address));
+							GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
 							set_next_dst(ppc);
-							GEN_LWZU(ppc, rt, extractLower16(address), R2);
+							GEN_LWZU(ppc, rt, extractLower16(address), DYNAREG_TEMP);
 							set_next_dst(ppc);
 						} else {
-							GEN_LWZ(ppc, rt, i*4, R2);
+							GEN_LWZ(ppc, rt, i*4, DYNAREG_TEMP);
 							set_next_dst(ppc);
 						}
 					}
@@ -5706,12 +5706,12 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					for(i = 0; i < count; i++){
 						int rt = mapRegisterNew(_rt + i, 1);
 						if(i == 0){
-							GEN_LIS(ppc, R2, extractUpper16(address));
+							GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
 							set_next_dst(ppc);
-							GEN_LHAU(ppc, rt, extractLower16(address), R2);
+							GEN_LHAU(ppc, rt, extractLower16(address), DYNAREG_TEMP);
 							set_next_dst(ppc);
 						} else {
-							GEN_LHA(ppc, rt, i*2, R2);
+							GEN_LHA(ppc, rt, i*2, DYNAREG_TEMP);
 							set_next_dst(ppc);
 						}
 					}
@@ -5723,12 +5723,12 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					for(i = 0; i < count; i++){
 						int rt = mapRegisterNew(_rt + i, 0);
 						if(i == 0){
-							GEN_LIS(ppc, R2, extractUpper16(address));
+							GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
 							set_next_dst(ppc);
-							GEN_LHZU(ppc, rt, extractLower16(address), R2);
+							GEN_LHZU(ppc, rt, extractLower16(address), DYNAREG_TEMP);
 							set_next_dst(ppc);
 						} else {
-							GEN_LHZ(ppc, rt, i*2, R2);
+							GEN_LHZ(ppc, rt, i*2, DYNAREG_TEMP);
 							set_next_dst(ppc);
 						}
 					}
@@ -5740,12 +5740,12 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					for(i = 0; i < count; i++){
 						int rt = mapRegisterNew(_rt + i, 1);
 						if(i == 0){
-							GEN_LIS(ppc, R2, extractUpper16(address));
+							GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
 							set_next_dst(ppc);
-							GEN_LBZU(ppc, rt, extractLower16(address), R2);
+							GEN_LBZU(ppc, rt, extractLower16(address), DYNAREG_TEMP);
 							set_next_dst(ppc);
 						} else {
-							GEN_LBZ(ppc, rt, i, R2);
+							GEN_LBZ(ppc, rt, i, DYNAREG_TEMP);
 							set_next_dst(ppc);
 						}
 						GEN_EXTSB(ppc, rt, rt);
@@ -5759,12 +5759,12 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					for(i = 0; i < count; i++){
 						int rt = mapRegisterNew(_rt + i, 0);
 						if(i == 0){
-							GEN_LIS(ppc, R2, extractUpper16(address));
+							GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
 							set_next_dst(ppc);
-							GEN_LBZU(ppc, rt, extractLower16(address), R2);
+							GEN_LBZU(ppc, rt, extractLower16(address), DYNAREG_TEMP);
 							set_next_dst(ppc);
 						} else {
-							GEN_LBZ(ppc, rt, i, R2);
+							GEN_LBZ(ppc, rt, i, DYNAREG_TEMP);
 							set_next_dst(ppc);
 						}
 					}
@@ -5776,15 +5776,15 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					for(i = 0; i < count; i++){
 						RegMapping rt = mapRegister64New(_rt + i);
 						if(i == 0){
-							GEN_LIS(ppc, R2, extractUpper16(address));
+							GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
 							set_next_dst(ppc);
-							GEN_LWZU(ppc, rt.hi, extractLower16(address), R2);
+							GEN_LWZU(ppc, rt.hi, extractLower16(address), DYNAREG_TEMP);
 							set_next_dst(ppc);
 						} else {
-							GEN_LWZ(ppc, rt.hi, i*8, R2);
+							GEN_LWZ(ppc, rt.hi, i*8, DYNAREG_TEMP);
 							set_next_dst(ppc);
 						}
-						GEN_LWZ(ppc, rt.lo, i*8+4, R2);
+						GEN_LWZ(ppc, rt.lo, i*8+4, DYNAREG_TEMP);
 						set_next_dst(ppc);
 					}
 					break;
@@ -5795,15 +5795,15 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					for(i = 0; i < count; i++){
 						RegMapping rt = mapRegister64New(_rt + i);
 						if(i == 0){
-							GEN_LIS(ppc, R2, extractUpper16(address));
+							GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
 							set_next_dst(ppc);
-							GEN_LWZU(ppc, rt.hi, extractLower16(address), R2);
+							GEN_LWZU(ppc, rt.hi, extractLower16(address), DYNAREG_TEMP);
 							set_next_dst(ppc);
 						} else {
-							GEN_LWZ(ppc, rt.hi, i*8, R2);
+							GEN_LWZ(ppc, rt.hi, i*8, DYNAREG_TEMP);
 							set_next_dst(ppc);
 						}
-						GEN_LWZ(ppc, rt.lo, i*8+4, R2);
+						GEN_LWZ(ppc, rt.lo, i*8+4, DYNAREG_TEMP);
 						set_next_dst(ppc);
 					}
 					break;
@@ -5814,12 +5814,12 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					for(i = 0; i < count; i++){
 						int rt = mapFPRNew(_rt + i*2, 0);
 						if(i == 0){
-							GEN_LIS(ppc, R2, extractUpper16(address));
+							GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
 							set_next_dst(ppc);
-							GEN_LFSU(ppc, rt, extractLower16(address), R2);
+							GEN_LFSU(ppc, rt, extractLower16(address), DYNAREG_TEMP);
 							set_next_dst(ppc);
 						} else {
-							GEN_LFS(ppc, rt, i*4, R2);
+							GEN_LFS(ppc, rt, i*4, DYNAREG_TEMP);
 							set_next_dst(ppc);
 						}
 					}
@@ -5831,12 +5831,12 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					for(i = 0; i < count; i++){
 						int rt = mapFPRNew(_rt + i*2, 1);
 						if(i == 0){
-							GEN_LIS(ppc, R2, extractUpper16(address));
+							GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
 							set_next_dst(ppc);
-							GEN_LFDU(ppc, rt, extractLower16(address), R2);
+							GEN_LFDU(ppc, rt, extractLower16(address), DYNAREG_TEMP);
 							set_next_dst(ppc);
 						} else {
-							GEN_LFD(ppc, rt, i*8, R2);
+							GEN_LFD(ppc, rt, i*8, DYNAREG_TEMP);
 							set_next_dst(ppc);
 						}
 					}
@@ -5846,11 +5846,11 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 				{
 					void* address = &rdramb[constant & 0xFFFFFC];
 					int rt = mapRegisterNew(_rt, 1);
-					GEN_LIS(ppc, R2, extractUpper16(address));
+					GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
 					set_next_dst(ppc);
 					GEN_LI(ppc, R0, 1);
 					set_next_dst(ppc);
-					GEN_LWZU(ppc, rt, extractLower16(address), R2);
+					GEN_LWZU(ppc, rt, extractLower16(address), DYNAREG_TEMP);
 					set_next_dst(ppc);
 					GEN_STW(ppc, R0, SDAREL(llbit), R13);
 					set_next_dst(ppc);
@@ -5860,13 +5860,13 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 				{
 					void* address = &rdramb[constant & 0xFFFFF8];
 					RegMapping rt = mapRegister64New(_rt);
-					GEN_LIS(ppc, R2, extractUpper16(address));
+					GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
 					set_next_dst(ppc);
 					GEN_LI(ppc, R0, 1);
 					set_next_dst(ppc);
-					GEN_LWZU(ppc, rt.hi, extractLower16(address), R2);
+					GEN_LWZU(ppc, rt.hi, extractLower16(address), DYNAREG_TEMP);
 					set_next_dst(ppc);
-					GEN_LWZ(ppc, rt.lo, 4, R2);
+					GEN_LWZ(ppc, rt.lo, 4, DYNAREG_TEMP);
 					set_next_dst(ppc);
 					GEN_STW(ppc, R0, SDAREL(llbit), R13);
 					set_next_dst(ppc);
@@ -5877,15 +5877,15 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					void* address = &rdramb[constant & 0xFFFFFF];
 					if((constant & 3) == 0){
 						int rt = mapRegisterNew(_rt, 1);
-						GEN_LIS(ppc, R2, extractUpper16(address));
+						GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
 						set_next_dst(ppc);
-						GEN_LWZU(ppc, rt, extractLower16(address), R2);
+						GEN_LWZU(ppc, rt, extractLower16(address), DYNAREG_TEMP);
 						set_next_dst(ppc);
 					} else {
 						int rt = mapRegister(_rt);
-						GEN_LIS(ppc, R2, extractUpper16(address));
+						GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
 						set_next_dst(ppc);
-						GEN_LWZU(ppc, R0, extractLower16(address), R2);
+						GEN_LWZU(ppc, R0, extractLower16(address), DYNAREG_TEMP);
 						set_next_dst(ppc);
 						GEN_RLWIMI(ppc, rt, R0, 0, 0, 31 - (constant & 3) * 8);
 						set_next_dst(ppc);
@@ -5898,15 +5898,15 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					void* address = &rdramb[constant & 0xFFFFFF];
 					if((-constant & 3) == 0){
 						int rt = mapRegisterNew(_rt, 1);
-						GEN_LIS(ppc, R2, extractUpper16(address));
+						GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
 						set_next_dst(ppc);
-						GEN_LWZU(ppc, rt, extractLower16(address), R2);
+						GEN_LWZU(ppc, rt, extractLower16(address), DYNAREG_TEMP);
 						set_next_dst(ppc);
 					} else {
 						int rt = mapRegister(_rt);
-						GEN_LIS(ppc, R2, extractUpper16(address));
+						GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
 						set_next_dst(ppc);
-						GEN_LWZU(ppc, R0, extractLower16(address), R2);
+						GEN_LWZU(ppc, R0, extractLower16(address), DYNAREG_TEMP);
 						set_next_dst(ppc);
 						GEN_RLWIMI(ppc, rt, R0, 0, (-constant & 3) * 8, 31);
 						set_next_dst(ppc);
@@ -5919,35 +5919,35 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					void* address = &rdramb[constant & 0xFFFFFF];
 					if((constant & 7) == 0){
 						RegMapping rt = mapRegister64New(_rt);
-						GEN_LIS(ppc, R2, extractUpper16(address));
+						GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
 						set_next_dst(ppc);
-						GEN_LWZU(ppc, rt.hi, extractLower16(address), R2);
+						GEN_LWZU(ppc, rt.hi, extractLower16(address), DYNAREG_TEMP);
 						set_next_dst(ppc);
-						GEN_LWZ(ppc, rt.lo, 4, R2);
+						GEN_LWZ(ppc, rt.lo, 4, DYNAREG_TEMP);
 						set_next_dst(ppc);
 					} else if((constant & 4) == 0){
 						RegMapping rt = mapRegister64(_rt);
-						GEN_LIS(ppc, R2, extractUpper16(address));
+						GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
 						set_next_dst(ppc);
-						GEN_LWZU(ppc, rt.hi, extractLower16(address), R2);
+						GEN_LWZU(ppc, rt.hi, extractLower16(address), DYNAREG_TEMP);
 						set_next_dst(ppc);
-						GEN_LWZ(ppc, R0, 4, R2);
+						GEN_LWZ(ppc, R0, 4, DYNAREG_TEMP);
 						set_next_dst(ppc);
 						GEN_RLWIMI(ppc, rt.lo, R0, 0, 0, 31 - (constant & 3) * 8);
 						set_next_dst(ppc);
 						mapRegister64New(_rt);
 					} else if((constant & 3) == 0) {
 						RegMapping rt = mapRegister64(_rt);
-						GEN_LIS(ppc, R2, extractUpper16(address));
+						GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
 						set_next_dst(ppc);
-						GEN_LWZU(ppc, rt.hi, extractLower16(address), R2);
+						GEN_LWZU(ppc, rt.hi, extractLower16(address), DYNAREG_TEMP);
 						set_next_dst(ppc);
 						mapRegister64New(_rt);
 					} else {
 						RegMapping rt = mapRegister64(_rt);
-						GEN_LIS(ppc, R2, extractUpper16(address));
+						GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
 						set_next_dst(ppc);
-						GEN_LWZU(ppc, R0, extractLower16(address), R2);
+						GEN_LWZU(ppc, R0, extractLower16(address), DYNAREG_TEMP);
 						set_next_dst(ppc);
 						GEN_RLWIMI(ppc, rt.hi, R0, 0, 0, 31 - (constant & 3) * 8);
 						set_next_dst(ppc);
@@ -5960,35 +5960,35 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					void* address = &rdramb[constant & 0xFFFFFF];
 					if((-constant & 7) == 0){
 						RegMapping rt = mapRegister64New(_rt);
-						GEN_LIS(ppc, R2, extractUpper16(address));
+						GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
 						set_next_dst(ppc);
-						GEN_LWZU(ppc, rt.hi, extractLower16(address), R2);
+						GEN_LWZU(ppc, rt.hi, extractLower16(address), DYNAREG_TEMP);
 						set_next_dst(ppc);
-						GEN_LWZ(ppc, rt.lo, 4, R2);
+						GEN_LWZ(ppc, rt.lo, 4, DYNAREG_TEMP);
 						set_next_dst(ppc);
 					} else if((-constant & 4) == 0){
 						RegMapping rt = mapRegister64(_rt);
-						GEN_LIS(ppc, R2, extractUpper16(address));
+						GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
 						set_next_dst(ppc);
-						GEN_LWZU(ppc, R0, extractLower16(address), R2);
+						GEN_LWZU(ppc, R0, extractLower16(address), DYNAREG_TEMP);
 						set_next_dst(ppc);
-						GEN_LWZ(ppc, rt.lo, 4, R2);
+						GEN_LWZ(ppc, rt.lo, 4, DYNAREG_TEMP);
 						set_next_dst(ppc);
 						GEN_RLWIMI(ppc, rt.hi, R0, 0, (-constant & 3) * 8, 31);
 						set_next_dst(ppc);
 						mapRegister64New(_rt);
 					} else if((-constant & 3) == 0){
 						RegMapping rt = mapRegister64(_rt);
-						GEN_LIS(ppc, R2, extractUpper16(address + 4));
+						GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address + 4));
 						set_next_dst(ppc);
-						GEN_LWZU(ppc, rt.lo, extractLower16(address + 4), R2);
+						GEN_LWZU(ppc, rt.lo, extractLower16(address + 4), DYNAREG_TEMP);
 						set_next_dst(ppc);
 						mapRegister64New(_rt);
 					} else {
 						RegMapping rt = mapRegister64(_rt);
-						GEN_LIS(ppc, R2, extractUpper16(address + 4));
+						GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address + 4));
 						set_next_dst(ppc);
-						GEN_LWZU(ppc, R0, extractLower16(address + 4), R2);
+						GEN_LWZU(ppc, R0, extractLower16(address + 4), DYNAREG_TEMP);
 						set_next_dst(ppc);
 						GEN_RLWIMI(ppc, rt.lo, R0, 0, (-constant & 3) * 8, 31);
 						set_next_dst(ppc);
@@ -6002,12 +6002,12 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					for(i = 0; i < count; i++){
 						int rt = mapRegister(_rt + i);
 						if(i == 0){
-							GEN_LIS(ppc, R2, extractUpper16(address));
+							GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
 							set_next_dst(ppc);
-							GEN_STWU(ppc, rt, extractLower16(address), R2);
+							GEN_STWU(ppc, rt, extractLower16(address), DYNAREG_TEMP);
 							set_next_dst(ppc);
 						} else {
-							GEN_STW(ppc, rt, i*4, R2);
+							GEN_STW(ppc, rt, i*4, DYNAREG_TEMP);
 							set_next_dst(ppc);
 						}
 					}
@@ -6020,12 +6020,12 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					for(i = 0; i < count; i++){
 						int rt = mapRegister(_rt + i);
 						if(i == 0){
-							GEN_LIS(ppc, R2, extractUpper16(address));
+							GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
 							set_next_dst(ppc);
-							GEN_STWU(ppc, rt, extractLower16(address), R2);
+							GEN_STWU(ppc, rt, extractLower16(address), DYNAREG_TEMP);
 							set_next_dst(ppc);
 						} else {
-							GEN_STW(ppc, rt, i*4, R2);
+							GEN_STW(ppc, rt, i*4, DYNAREG_TEMP);
 							set_next_dst(ppc);
 						}
 					}
@@ -6038,12 +6038,12 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					for(i = 0; i < count; i++){
 						int rt = mapRegister(_rt + i);
 						if(i == 0){
-							GEN_LIS(ppc, R2, extractUpper16(address));
+							GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
 							set_next_dst(ppc);
-							GEN_STHU(ppc, rt, extractLower16(address), R2);
+							GEN_STHU(ppc, rt, extractLower16(address), DYNAREG_TEMP);
 							set_next_dst(ppc);
 						} else {
-							GEN_STH(ppc, rt, i*2, R2);
+							GEN_STH(ppc, rt, i*2, DYNAREG_TEMP);
 							set_next_dst(ppc);
 						}
 					}
@@ -6056,12 +6056,12 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					for(i = 0; i < count; i++){
 						int rt = mapRegister(_rt + i);
 						if(i == 0){
-							GEN_LIS(ppc, R2, extractUpper16(address));
+							GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
 							set_next_dst(ppc);
-							GEN_STBU(ppc, rt, extractLower16(address), R2);
+							GEN_STBU(ppc, rt, extractLower16(address), DYNAREG_TEMP);
 							set_next_dst(ppc);
 						} else {
-							GEN_STB(ppc, rt, i, R2);
+							GEN_STB(ppc, rt, i, DYNAREG_TEMP);
 							set_next_dst(ppc);
 						}
 					}
@@ -6074,15 +6074,15 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					for(i = 0; i < count; i++){
 						RegMapping rt = mapRegister64(_rt + i);
 						if(i == 0){
-							GEN_LIS(ppc, R2, extractUpper16(address));
+							GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
 							set_next_dst(ppc);
-							GEN_STWU(ppc, rt.hi, extractLower16(address), R2);
+							GEN_STWU(ppc, rt.hi, extractLower16(address), DYNAREG_TEMP);
 							set_next_dst(ppc);
 						} else {
-							GEN_STW(ppc, rt.hi, i*8, R2);
+							GEN_STW(ppc, rt.hi, i*8, DYNAREG_TEMP);
 							set_next_dst(ppc);
 						}
-						GEN_STW(ppc, rt.lo, i*8+4, R2);
+						GEN_STW(ppc, rt.lo, i*8+4, DYNAREG_TEMP);
 						set_next_dst(ppc);
 					}
 					if(isUncached) check_memory();
@@ -6094,15 +6094,15 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					for(i = 0; i < count; i++){
 						RegMapping rt = mapRegister64(_rt + i);
 						if(i == 0){
-							GEN_LIS(ppc, R2, extractUpper16(address));
+							GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
 							set_next_dst(ppc);
-							GEN_STWU(ppc, rt.hi, extractLower16(address), R2);
+							GEN_STWU(ppc, rt.hi, extractLower16(address), DYNAREG_TEMP);
 							set_next_dst(ppc);
 						} else {
-							GEN_STW(ppc, rt.hi, i*8, R2);
+							GEN_STW(ppc, rt.hi, i*8, DYNAREG_TEMP);
 							set_next_dst(ppc);
 						}
-						GEN_STW(ppc, rt.lo, i*8+4, R2);
+						GEN_STW(ppc, rt.lo, i*8+4, DYNAREG_TEMP);
 						set_next_dst(ppc);
 					}
 					if(isUncached) check_memory();
@@ -6114,12 +6114,12 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					for(i = 0; i < count; i++){
 						int rt = mapFPR(_rt + i*2, 0);
 						if(i == 0){
-							GEN_LIS(ppc, R2, extractUpper16(address));
+							GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
 							set_next_dst(ppc);
-							GEN_STFSU(ppc, rt, extractLower16(address), R2);
+							GEN_STFSU(ppc, rt, extractLower16(address), DYNAREG_TEMP);
 							set_next_dst(ppc);
 						} else {
-							GEN_STFS(ppc, rt, i*4, R2);
+							GEN_STFS(ppc, rt, i*4, DYNAREG_TEMP);
 							set_next_dst(ppc);
 						}
 					}
@@ -6132,12 +6132,12 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					for(i = 0; i < count; i++){
 						int rt = mapFPR(_rt + i*2, 1);
 						if(i == 0){
-							GEN_LIS(ppc, R2, extractUpper16(address));
+							GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
 							set_next_dst(ppc);
-							GEN_STFDU(ppc, rt, extractLower16(address), R2);
+							GEN_STFDU(ppc, rt, extractLower16(address), DYNAREG_TEMP);
 							set_next_dst(ppc);
 						} else {
-							GEN_STFD(ppc, rt, i*8, R2);
+							GEN_STFD(ppc, rt, i*8, DYNAREG_TEMP);
 							set_next_dst(ppc);
 						}
 					}
@@ -6154,14 +6154,14 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					set_next_dst(ppc);
 					GEN_BEQ(ppc, CR2, 6, 0, 0);
 					set_next_dst(ppc);
-					GEN_LIS(ppc, R2, extractUpper16(address));
+					GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
 					set_next_dst(ppc);
-					GEN_STWU(ppc, rt, extractLower16(address), R2);
+					GEN_STWU(ppc, rt, extractLower16(address), DYNAREG_TEMP);
 					set_next_dst(ppc);
 					if(isUncached) check_memory();
-					GEN_MFCR(ppc, R2);
+					GEN_MFCR(ppc, DYNAREG_TEMP);
 					set_next_dst(ppc);
-					GEN_RLWINM(ppc, mapRegisterNew(_rt, 0), R2, 10, 31, 31);
+					GEN_RLWINM(ppc, mapRegisterNew(_rt, 0), DYNAREG_TEMP, 10, 31, 31);
 					set_next_dst(ppc);
 					GEN_STW(ppc, DYNAREG_ZERO, SDAREL(llbit), R13);
 					set_next_dst(ppc);
@@ -6177,16 +6177,16 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					set_next_dst(ppc);
 					GEN_BEQ(ppc, CR2, 7, 0, 0);
 					set_next_dst(ppc);
-					GEN_LIS(ppc, R2, extractUpper16(address));
+					GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
 					set_next_dst(ppc);
-					GEN_STWU(ppc, rt.hi, extractLower16(address), R2);
+					GEN_STWU(ppc, rt.hi, extractLower16(address), DYNAREG_TEMP);
 					set_next_dst(ppc);
-					GEN_STW(ppc, rt.lo, 4, R2);
+					GEN_STW(ppc, rt.lo, 4, DYNAREG_TEMP);
 					set_next_dst(ppc);
 					if(isUncached) check_memory();
-					GEN_MFCR(ppc, R2);
+					GEN_MFCR(ppc, DYNAREG_TEMP);
 					set_next_dst(ppc);
-					GEN_RLWINM(ppc, mapRegisterNew(_rt, 0), R2, 10, 31, 31);
+					GEN_RLWINM(ppc, mapRegisterNew(_rt, 0), DYNAREG_TEMP, 10, 31, 31);
 					set_next_dst(ppc);
 					GEN_STW(ppc, DYNAREG_ZERO, SDAREL(llbit), R13);
 					set_next_dst(ppc);
@@ -6197,19 +6197,19 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					void* address = &rdramb[constant & 0xFFFFFF];
 					if((constant & 3) == 0){
 						int rt = mapRegister(_rt);
-						GEN_LIS(ppc, R2, extractUpper16(address));
+						GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
 						set_next_dst(ppc);
-						GEN_STWU(ppc, rt, extractLower16(address), R2);
+						GEN_STWU(ppc, rt, extractLower16(address), DYNAREG_TEMP);
 						set_next_dst(ppc);
 					} else {
 						int rt = mapRegister(_rt);
-						GEN_LIS(ppc, R2, extractUpper16(address));
+						GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
 						set_next_dst(ppc);
-						GEN_LWZU(ppc, R0, extractLower16(address), R2);
+						GEN_LWZU(ppc, R0, extractLower16(address), DYNAREG_TEMP);
 						set_next_dst(ppc);
 						GEN_RLWIMI(ppc, R0, rt, 0, 0, 31 - (constant & 3) * 8);
 						set_next_dst(ppc);
-						GEN_STW(ppc, R0, 0, R2);
+						GEN_STW(ppc, R0, 0, DYNAREG_TEMP);
 						set_next_dst(ppc);
 					}
 					if(isUncached) check_memory();
@@ -6220,19 +6220,19 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					void* address = &rdramb[constant & 0xFFFFFF];
 					if((-constant & 3) == 0){
 						int rt = mapRegister(_rt);
-						GEN_LIS(ppc, R2, extractUpper16(address));
+						GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
 						set_next_dst(ppc);
-						GEN_STWU(ppc, rt, extractLower16(address), R2);
+						GEN_STWU(ppc, rt, extractLower16(address), DYNAREG_TEMP);
 						set_next_dst(ppc);
 					} else {
 						int rt = mapRegister(_rt);
-						GEN_LIS(ppc, R2, extractUpper16(address));
+						GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
 						set_next_dst(ppc);
-						GEN_LWZU(ppc, R0, extractLower16(address), R2);
+						GEN_LWZU(ppc, R0, extractLower16(address), DYNAREG_TEMP);
 						set_next_dst(ppc);
 						GEN_RLWIMI(ppc, R0, rt, 0, (-constant & 3) * 8, 31);
 						set_next_dst(ppc);
-						GEN_STW(ppc, R0, 0, R2);
+						GEN_STW(ppc, R0, 0, DYNAREG_TEMP);
 						set_next_dst(ppc);
 					}
 					if(isUncached) check_memory();
@@ -6243,39 +6243,39 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					void* address = &rdramb[constant & 0xFFFFFF];
 					if((constant & 7) == 0){
 						RegMapping rt = mapRegister64(_rt);
-						GEN_LIS(ppc, R2, extractUpper16(address));
+						GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
 						set_next_dst(ppc);
-						GEN_STWU(ppc, rt.hi, extractLower16(address), R2);
+						GEN_STWU(ppc, rt.hi, extractLower16(address), DYNAREG_TEMP);
 						set_next_dst(ppc);
-						GEN_STW(ppc, rt.lo, 4, R2);
+						GEN_STW(ppc, rt.lo, 4, DYNAREG_TEMP);
 						set_next_dst(ppc);
 					} else if((constant & 4) == 0){
 						RegMapping rt = mapRegister64(_rt);
-						GEN_LIS(ppc, R2, extractUpper16(address));
+						GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
 						set_next_dst(ppc);
-						GEN_STWU(ppc, rt.hi, extractLower16(address), R2);
+						GEN_STWU(ppc, rt.hi, extractLower16(address), DYNAREG_TEMP);
 						set_next_dst(ppc);
-						GEN_LWZ(ppc, R0, 4, R2);
+						GEN_LWZ(ppc, R0, 4, DYNAREG_TEMP);
 						set_next_dst(ppc);
 						GEN_RLWIMI(ppc, R0, rt.lo, 0, 0, 31 - (constant & 3) * 8);
 						set_next_dst(ppc);
-						GEN_STW(ppc, R0, 4, R2);
+						GEN_STW(ppc, R0, 4, DYNAREG_TEMP);
 						set_next_dst(ppc);
 					} else if((constant & 3) == 0) {
 						RegMapping rt = mapRegister64(_rt);
-						GEN_LIS(ppc, R2, extractUpper16(address));
+						GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
 						set_next_dst(ppc);
-						GEN_STWU(ppc, rt.hi, extractLower16(address), R2);
+						GEN_STWU(ppc, rt.hi, extractLower16(address), DYNAREG_TEMP);
 						set_next_dst(ppc);
 					} else {
 						RegMapping rt = mapRegister64(_rt);
-						GEN_LIS(ppc, R2, extractUpper16(address));
+						GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
 						set_next_dst(ppc);
-						GEN_LWZU(ppc, R0, extractLower16(address), R2);
+						GEN_LWZU(ppc, R0, extractLower16(address), DYNAREG_TEMP);
 						set_next_dst(ppc);
 						GEN_RLWIMI(ppc, R0, rt.hi, 0, 0, 31 - (constant & 3) * 8);
 						set_next_dst(ppc);
-						GEN_STW(ppc, R0, 0, R2);
+						GEN_STW(ppc, R0, 0, DYNAREG_TEMP);
 						set_next_dst(ppc);
 					}
 					if(isUncached) check_memory();
@@ -6286,39 +6286,39 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					void* address = &rdramb[constant & 0xFFFFFF];
 					if((-constant & 7) == 0){
 						RegMapping rt = mapRegister64(_rt);
-						GEN_LIS(ppc, R2, extractUpper16(address));
+						GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
 						set_next_dst(ppc);
-						GEN_STWU(ppc, rt.hi, extractLower16(address), R2);
+						GEN_STWU(ppc, rt.hi, extractLower16(address), DYNAREG_TEMP);
 						set_next_dst(ppc);
-						GEN_STW(ppc, rt.lo, 4, R2);
+						GEN_STW(ppc, rt.lo, 4, DYNAREG_TEMP);
 						set_next_dst(ppc);
 					} else if((-constant & 4) == 0){
 						RegMapping rt = mapRegister64(_rt);
-						GEN_LIS(ppc, R2, extractUpper16(address));
+						GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
 						set_next_dst(ppc);
-						GEN_LWZU(ppc, R0, extractLower16(address), R2);
+						GEN_LWZU(ppc, R0, extractLower16(address), DYNAREG_TEMP);
 						set_next_dst(ppc);
 						GEN_RLWIMI(ppc, R0, rt.hi, 0, (-constant & 3) * 8, 31);
 						set_next_dst(ppc);
-						GEN_STW(ppc, R0, 0, R2);
+						GEN_STW(ppc, R0, 0, DYNAREG_TEMP);
 						set_next_dst(ppc);
-						GEN_STW(ppc, rt.lo, 4, R2);
+						GEN_STW(ppc, rt.lo, 4, DYNAREG_TEMP);
 						set_next_dst(ppc);
 					} else if((-constant & 3) == 0) {
 						RegMapping rt = mapRegister64(_rt);
-						GEN_LIS(ppc, R2, extractUpper16(address + 4));
+						GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address + 4));
 						set_next_dst(ppc);
-						GEN_STWU(ppc, rt.lo, extractLower16(address + 4), R2);
+						GEN_STWU(ppc, rt.lo, extractLower16(address + 4), DYNAREG_TEMP);
 						set_next_dst(ppc);
 					} else {
 						RegMapping rt = mapRegister64(_rt);
-						GEN_LIS(ppc, R2, extractUpper16(address + 4));
+						GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address + 4));
 						set_next_dst(ppc);
-						GEN_LWZU(ppc, R0, extractLower16(address + 4), R2);
+						GEN_LWZU(ppc, R0, extractLower16(address + 4), DYNAREG_TEMP);
 						set_next_dst(ppc);
 						GEN_RLWIMI(ppc, R0, rt.lo, 0, (-constant & 3) * 8, 31);
 						set_next_dst(ppc);
-						GEN_STW(ppc, R0, 0, R2);
+						GEN_STW(ppc, R0, 0, DYNAREG_TEMP);
 						set_next_dst(ppc);
 					}
 					if(isUncached) check_memory();
@@ -6332,12 +6332,12 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					for(i = 0; i < count; i++){
 						int rt = mapRegisterNew(_rt + i, 1);
 						if(i == 0){
-							GEN_RLWINM(ppc, R2, R3, 0, 8, 29);
+							GEN_RLWINM(ppc, DYNAREG_TEMP, R3, 0, 8, 29);
 							set_next_dst(ppc);
-							GEN_LWZUX(ppc, rt, R2, DYNAREG_RDRAM);
+							GEN_LWZUX(ppc, rt, DYNAREG_TEMP, DYNAREG_RDRAM);
 							set_next_dst(ppc);
 						} else {
-							GEN_LWZ(ppc, rt, i*4, R2);
+							GEN_LWZ(ppc, rt, i*4, DYNAREG_TEMP);
 							set_next_dst(ppc);
 						}
 					}
@@ -6348,12 +6348,12 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					for(i = 0; i < count; i++){
 						int rt = mapRegisterNew(_rt + i, 1);
 						if(i == 0){
-							GEN_RLWINM(ppc, R2, R3, 0, 8, 31);
+							GEN_RLWINM(ppc, DYNAREG_TEMP, R3, 0, 8, 31);
 							set_next_dst(ppc);
-							GEN_LWZUX(ppc, rt, R2, DYNAREG_RDRAM);
+							GEN_LWZUX(ppc, rt, DYNAREG_TEMP, DYNAREG_RDRAM);
 							set_next_dst(ppc);
 						} else {
-							GEN_LWZ(ppc, rt, i*4, R2);
+							GEN_LWZ(ppc, rt, i*4, DYNAREG_TEMP);
 							set_next_dst(ppc);
 						}
 					}
@@ -6364,12 +6364,12 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					for(i = 0; i < count; i++){
 						int rt = mapRegisterNew(_rt + i, 0);
 						if(i == 0){
-							GEN_RLWINM(ppc, R2, R3, 0, 8, 29);
+							GEN_RLWINM(ppc, DYNAREG_TEMP, R3, 0, 8, 29);
 							set_next_dst(ppc);
-							GEN_LWZUX(ppc, rt, R2, DYNAREG_RDRAM);
+							GEN_LWZUX(ppc, rt, DYNAREG_TEMP, DYNAREG_RDRAM);
 							set_next_dst(ppc);
 						} else {
-							GEN_LWZ(ppc, rt, i*4, R2);
+							GEN_LWZ(ppc, rt, i*4, DYNAREG_TEMP);
 							set_next_dst(ppc);
 						}
 					}
@@ -6380,12 +6380,12 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					for(i = 0; i < count; i++){
 						int rt = mapRegisterNew(_rt + i, 1);
 						if(i == 0){
-							GEN_RLWINM(ppc, R2, R3, 0, 8, 30);
+							GEN_RLWINM(ppc, DYNAREG_TEMP, R3, 0, 8, 30);
 							set_next_dst(ppc);
-							GEN_LHAUX(ppc, rt, R2, DYNAREG_RDRAM);
+							GEN_LHAUX(ppc, rt, DYNAREG_TEMP, DYNAREG_RDRAM);
 							set_next_dst(ppc);
 						} else {
-							GEN_LHA(ppc, rt, i*2, R2);
+							GEN_LHA(ppc, rt, i*2, DYNAREG_TEMP);
 							set_next_dst(ppc);
 						}
 					}
@@ -6396,12 +6396,12 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					for(i = 0; i < count; i++){
 						int rt = mapRegisterNew(_rt + i, 0);
 						if(i == 0){
-							GEN_RLWINM(ppc, R2, R3, 0, 8, 30);
+							GEN_RLWINM(ppc, DYNAREG_TEMP, R3, 0, 8, 30);
 							set_next_dst(ppc);
-							GEN_LHZUX(ppc, rt, R2, DYNAREG_RDRAM);
+							GEN_LHZUX(ppc, rt, DYNAREG_TEMP, DYNAREG_RDRAM);
 							set_next_dst(ppc);
 						} else {
-							GEN_LHZ(ppc, rt, i*2, R2);
+							GEN_LHZ(ppc, rt, i*2, DYNAREG_TEMP);
 							set_next_dst(ppc);
 						}
 					}
@@ -6412,12 +6412,12 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					for(i = 0; i < count; i++){
 						int rt = mapRegisterNew(_rt + i, 1);
 						if(i == 0){
-							GEN_RLWINM(ppc, R2, R3, 0, 8, 31);
+							GEN_RLWINM(ppc, DYNAREG_TEMP, R3, 0, 8, 31);
 							set_next_dst(ppc);
-							GEN_LBZUX(ppc, rt, R2, DYNAREG_RDRAM);
+							GEN_LBZUX(ppc, rt, DYNAREG_TEMP, DYNAREG_RDRAM);
 							set_next_dst(ppc);
 						} else {
-							GEN_LBZ(ppc, rt, i, R2);
+							GEN_LBZ(ppc, rt, i, DYNAREG_TEMP);
 							set_next_dst(ppc);
 						}
 						GEN_EXTSB(ppc, rt, rt);
@@ -6430,12 +6430,12 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					for(i = 0; i < count; i++){
 						int rt = mapRegisterNew(_rt + i, 0);
 						if(i == 0){
-							GEN_RLWINM(ppc, R2, R3, 0, 8, 31);
+							GEN_RLWINM(ppc, DYNAREG_TEMP, R3, 0, 8, 31);
 							set_next_dst(ppc);
-							GEN_LBZUX(ppc, rt, R2, DYNAREG_RDRAM);
+							GEN_LBZUX(ppc, rt, DYNAREG_TEMP, DYNAREG_RDRAM);
 							set_next_dst(ppc);
 						} else {
-							GEN_LBZ(ppc, rt, i, R2);
+							GEN_LBZ(ppc, rt, i, DYNAREG_TEMP);
 							set_next_dst(ppc);
 						}
 					}
@@ -6446,15 +6446,15 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					for(i = 0; i < count; i++){
 						RegMapping rt = mapRegister64New(_rt + i);
 						if(i == 0){
-							GEN_RLWINM(ppc, R2, R3, 0, 8, 28);
+							GEN_RLWINM(ppc, DYNAREG_TEMP, R3, 0, 8, 28);
 							set_next_dst(ppc);
-							GEN_LWZUX(ppc, rt.hi, R2, DYNAREG_RDRAM);
+							GEN_LWZUX(ppc, rt.hi, DYNAREG_TEMP, DYNAREG_RDRAM);
 							set_next_dst(ppc);
 						} else {
-							GEN_LWZ(ppc, rt.hi, i*8, R2);
+							GEN_LWZ(ppc, rt.hi, i*8, DYNAREG_TEMP);
 							set_next_dst(ppc);
 						}
-						GEN_LWZ(ppc, rt.lo, i*8+4, R2);
+						GEN_LWZ(ppc, rt.lo, i*8+4, DYNAREG_TEMP);
 						set_next_dst(ppc);
 					}
 					break;
@@ -6464,15 +6464,15 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					for(i = 0; i < count; i++){
 						RegMapping rt = mapRegister64New(_rt + i);
 						if(i == 0){
-							GEN_RLWINM(ppc, R2, R3, 0, 8, 31);
+							GEN_RLWINM(ppc, DYNAREG_TEMP, R3, 0, 8, 31);
 							set_next_dst(ppc);
-							GEN_LWZUX(ppc, rt.hi, R2, DYNAREG_RDRAM);
+							GEN_LWZUX(ppc, rt.hi, DYNAREG_TEMP, DYNAREG_RDRAM);
 							set_next_dst(ppc);
 						} else {
-							GEN_LWZ(ppc, rt.hi, i*8, R2);
+							GEN_LWZ(ppc, rt.hi, i*8, DYNAREG_TEMP);
 							set_next_dst(ppc);
 						}
-						GEN_LWZ(ppc, rt.lo, i*8+4, R2);
+						GEN_LWZ(ppc, rt.lo, i*8+4, DYNAREG_TEMP);
 						set_next_dst(ppc);
 					}
 					break;
@@ -6482,12 +6482,12 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					for(i = 0; i < count; i++){
 						int rt = mapFPRNew(_rt + i*2, 0);
 						if(i == 0){
-							GEN_RLWINM(ppc, R2, R3, 0, 8, 29);
+							GEN_RLWINM(ppc, DYNAREG_TEMP, R3, 0, 8, 29);
 							set_next_dst(ppc);
-							GEN_LFSUX(ppc, rt, R2, DYNAREG_RDRAM);
+							GEN_LFSUX(ppc, rt, DYNAREG_TEMP, DYNAREG_RDRAM);
 							set_next_dst(ppc);
 						} else {
-							GEN_LFS(ppc, rt, i*4, R2);
+							GEN_LFS(ppc, rt, i*4, DYNAREG_TEMP);
 							set_next_dst(ppc);
 						}
 					}
@@ -6498,12 +6498,12 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					for(i = 0; i < count; i++){
 						int rt = mapFPRNew(_rt + i*2, 1);
 						if(i == 0){
-							GEN_RLWINM(ppc, R2, R3, 0, 8, 28);
+							GEN_RLWINM(ppc, DYNAREG_TEMP, R3, 0, 8, 28);
 							set_next_dst(ppc);
-							GEN_LFDUX(ppc, rt, R2, DYNAREG_RDRAM);
+							GEN_LFDUX(ppc, rt, DYNAREG_TEMP, DYNAREG_RDRAM);
 							set_next_dst(ppc);
 						} else {
-							GEN_LFD(ppc, rt, i*8, R2);
+							GEN_LFD(ppc, rt, i*8, DYNAREG_TEMP);
 							set_next_dst(ppc);
 						}
 					}
@@ -6512,11 +6512,11 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 				case MEM_LL:
 				{
 					int rt = mapRegisterNew(_rt, 1);
-					GEN_RLWINM(ppc, R2, R3, 0, 8, 29);
+					GEN_RLWINM(ppc, DYNAREG_TEMP, R3, 0, 8, 29);
 					set_next_dst(ppc);
 					GEN_LI(ppc, R0, 1);
 					set_next_dst(ppc);
-					GEN_LWZUX(ppc, rt, R2, DYNAREG_RDRAM);
+					GEN_LWZUX(ppc, rt, DYNAREG_TEMP, DYNAREG_RDRAM);
 					set_next_dst(ppc);
 					GEN_STW(ppc, R0, SDAREL(llbit), R13);
 					set_next_dst(ppc);
@@ -6525,13 +6525,13 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 				case MEM_LLD:
 				{
 					RegMapping rt = mapRegister64New(_rt);
-					GEN_RLWINM(ppc, R2, R3, 0, 8, 28);
+					GEN_RLWINM(ppc, DYNAREG_TEMP, R3, 0, 8, 28);
 					set_next_dst(ppc);
 					GEN_LI(ppc, R0, 1);
 					set_next_dst(ppc);
-					GEN_LWZUX(ppc, rt.hi, R2, DYNAREG_RDRAM);
+					GEN_LWZUX(ppc, rt.hi, DYNAREG_TEMP, DYNAREG_RDRAM);
 					set_next_dst(ppc);
-					GEN_LWZ(ppc, rt.lo, 4, R2);
+					GEN_LWZ(ppc, rt.lo, 4, DYNAREG_TEMP);
 					set_next_dst(ppc);
 					GEN_STW(ppc, R0, SDAREL(llbit), R13);
 					set_next_dst(ppc);
@@ -6542,9 +6542,9 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					int rt = mapRegister(_rt);
 					int word = mapRegisterTemp();
 					int mask = mapRegisterTemp();
-					GEN_RLWINM(ppc, R2, R3, 0, 8, 31);
+					GEN_RLWINM(ppc, DYNAREG_TEMP, R3, 0, 8, 31);
 					set_next_dst(ppc);
-					GEN_LWZUX(ppc, word, R2, DYNAREG_RDRAM);
+					GEN_LWZUX(ppc, word, DYNAREG_TEMP, DYNAREG_RDRAM);
 					set_next_dst(ppc);
 					GEN_CLRLSLWI(ppc, R0, R3, 30, 3);
 					set_next_dst(ppc);
@@ -6570,9 +6570,9 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					int mask = mapRegisterTemp();
 					GEN_NEG(ppc, R0, R3);
 					set_next_dst(ppc);
-					GEN_RLWINM(ppc, R2, R3, 0, 8, 31);
+					GEN_RLWINM(ppc, DYNAREG_TEMP, R3, 0, 8, 31);
 					set_next_dst(ppc);
-					GEN_LWZUX(ppc, word, R2, DYNAREG_RDRAM);
+					GEN_LWZUX(ppc, word, DYNAREG_TEMP, DYNAREG_RDRAM);
 					set_next_dst(ppc);
 					GEN_CLRLSLWI(ppc, R0, R0, 30, 3);
 					set_next_dst(ppc);
@@ -6597,11 +6597,11 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					int hi = mapRegisterTemp();
 					int lo = mapRegisterTemp();
 					int mask = mapRegisterTemp();
-					GEN_RLWINM(ppc, R2, R3, 0, 8, 31);
+					GEN_RLWINM(ppc, DYNAREG_TEMP, R3, 0, 8, 31);
 					set_next_dst(ppc);
-					GEN_LWZUX(ppc, hi, R2, DYNAREG_RDRAM);
+					GEN_LWZUX(ppc, hi, DYNAREG_TEMP, DYNAREG_RDRAM);
 					set_next_dst(ppc);
-					GEN_LWZ(ppc, lo, 4, R2);
+					GEN_LWZ(ppc, lo, 4, DYNAREG_TEMP);
 					set_next_dst(ppc);
 					GEN_RLWINM_(ppc, mask, R3, 3, 26, 26);
 					set_next_dst(ppc);
@@ -6643,11 +6643,11 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					int mask = mapRegisterTemp();
 					GEN_NEG(ppc, R0, R3);
 					set_next_dst(ppc);
-					GEN_RLWINM(ppc, R2, R3, 0, 8, 31);
+					GEN_RLWINM(ppc, DYNAREG_TEMP, R3, 0, 8, 31);
 					set_next_dst(ppc);
-					GEN_LWZUX(ppc, hi, R2, DYNAREG_RDRAM);
+					GEN_LWZUX(ppc, hi, DYNAREG_TEMP, DYNAREG_RDRAM);
 					set_next_dst(ppc);
-					GEN_LWZ(ppc, lo, 4, R2);
+					GEN_LWZ(ppc, lo, 4, DYNAREG_TEMP);
 					set_next_dst(ppc);
 					GEN_RLWINM_(ppc, mask, R0, 3, 26, 26);
 					set_next_dst(ppc);
@@ -6686,12 +6686,12 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					for(i = 0; i < count; i++){
 						int rt = mapRegister(_rt + i);
 						if(i == 0){
-							GEN_RLWINM(ppc, R2, R3, 0, 8, 29);
+							GEN_RLWINM(ppc, DYNAREG_TEMP, R3, 0, 8, 29);
 							set_next_dst(ppc);
-							GEN_STWUX(ppc, rt, R2, DYNAREG_RDRAM);
+							GEN_STWUX(ppc, rt, DYNAREG_TEMP, DYNAREG_RDRAM);
 							set_next_dst(ppc);
 						} else {
-							GEN_STW(ppc, rt, i*4, R2);
+							GEN_STW(ppc, rt, i*4, DYNAREG_TEMP);
 							set_next_dst(ppc);
 						}
 					}
@@ -6703,12 +6703,12 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					for(i = 0; i < count; i++){
 						int rt = mapRegister(_rt + i);
 						if(i == 0){
-							GEN_RLWINM(ppc, R2, R3, 0, 8, 31);
+							GEN_RLWINM(ppc, DYNAREG_TEMP, R3, 0, 8, 31);
 							set_next_dst(ppc);
-							GEN_STWUX(ppc, rt, R2, DYNAREG_RDRAM);
+							GEN_STWUX(ppc, rt, DYNAREG_TEMP, DYNAREG_RDRAM);
 							set_next_dst(ppc);
 						} else {
-							GEN_STW(ppc, rt, i*4, R2);
+							GEN_STW(ppc, rt, i*4, DYNAREG_TEMP);
 							set_next_dst(ppc);
 						}
 					}
@@ -6720,12 +6720,12 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					for(i = 0; i < count; i++){
 						int rt = mapRegister(_rt + i);
 						if(i == 0){
-							GEN_RLWINM(ppc, R2, R3, 0, 8, 30);
+							GEN_RLWINM(ppc, DYNAREG_TEMP, R3, 0, 8, 30);
 							set_next_dst(ppc);
-							GEN_STHUX(ppc, rt, R2, DYNAREG_RDRAM);
+							GEN_STHUX(ppc, rt, DYNAREG_TEMP, DYNAREG_RDRAM);
 							set_next_dst(ppc);
 						} else {
-							GEN_STH(ppc, rt, i*2, R2);
+							GEN_STH(ppc, rt, i*2, DYNAREG_TEMP);
 							set_next_dst(ppc);
 						}
 					}
@@ -6737,12 +6737,12 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					for(i = 0; i < count; i++){
 						int rt = mapRegister(_rt + i);
 						if(i == 0){
-							GEN_RLWINM(ppc, R2, R3, 0, 8, 31);
+							GEN_RLWINM(ppc, DYNAREG_TEMP, R3, 0, 8, 31);
 							set_next_dst(ppc);
-							GEN_STBUX(ppc, rt, R2, DYNAREG_RDRAM);
+							GEN_STBUX(ppc, rt, DYNAREG_TEMP, DYNAREG_RDRAM);
 							set_next_dst(ppc);
 						} else {
-							GEN_STB(ppc, rt, i, R2);
+							GEN_STB(ppc, rt, i, DYNAREG_TEMP);
 							set_next_dst(ppc);
 						}
 					}
@@ -6754,15 +6754,15 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					for(i = 0; i < count; i++){
 						RegMapping rt = mapRegister64(_rt + i);
 						if(i == 0){
-							GEN_RLWINM(ppc, R2, R3, 0, 8, 28);
+							GEN_RLWINM(ppc, DYNAREG_TEMP, R3, 0, 8, 28);
 							set_next_dst(ppc);
-							GEN_STWUX(ppc, rt.hi, R2, DYNAREG_RDRAM);
+							GEN_STWUX(ppc, rt.hi, DYNAREG_TEMP, DYNAREG_RDRAM);
 							set_next_dst(ppc);
 						} else {
-							GEN_STW(ppc, rt.hi, i*8, R2);
+							GEN_STW(ppc, rt.hi, i*8, DYNAREG_TEMP);
 							set_next_dst(ppc);
 						}
-						GEN_STW(ppc, rt.lo, i*8+4, R2);
+						GEN_STW(ppc, rt.lo, i*8+4, DYNAREG_TEMP);
 						set_next_dst(ppc);
 					}
 					if(isUncached) check_memory();
@@ -6773,15 +6773,15 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					for(i = 0; i < count; i++){
 						RegMapping rt = mapRegister64(_rt + i);
 						if(i == 0){
-							GEN_RLWINM(ppc, R2, R3, 0, 8, 31);
+							GEN_RLWINM(ppc, DYNAREG_TEMP, R3, 0, 8, 31);
 							set_next_dst(ppc);
-							GEN_STWUX(ppc, rt.hi, R2, DYNAREG_RDRAM);
+							GEN_STWUX(ppc, rt.hi, DYNAREG_TEMP, DYNAREG_RDRAM);
 							set_next_dst(ppc);
 						} else {
-							GEN_STW(ppc, rt.hi, i*8, R2);
+							GEN_STW(ppc, rt.hi, i*8, DYNAREG_TEMP);
 							set_next_dst(ppc);
 						}
-						GEN_STW(ppc, rt.lo, i*8+4, R2);
+						GEN_STW(ppc, rt.lo, i*8+4, DYNAREG_TEMP);
 						set_next_dst(ppc);
 					}
 					if(isUncached) check_memory();
@@ -6792,12 +6792,12 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					for(i = 0; i < count; i++){
 						int rt = mapFPR(_rt + i*2, 0);
 						if(i == 0){
-							GEN_RLWINM(ppc, R2, R3, 0, 8, 29);
+							GEN_RLWINM(ppc, DYNAREG_TEMP, R3, 0, 8, 29);
 							set_next_dst(ppc);
-							GEN_STFSUX(ppc, rt, R2, DYNAREG_RDRAM);
+							GEN_STFSUX(ppc, rt, DYNAREG_TEMP, DYNAREG_RDRAM);
 							set_next_dst(ppc);
 						} else {
-							GEN_STFS(ppc, rt, i*4, R2);
+							GEN_STFS(ppc, rt, i*4, DYNAREG_TEMP);
 							set_next_dst(ppc);
 						}
 					}
@@ -6809,12 +6809,12 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					for(i = 0; i < count; i++){
 						int rt = mapFPR(_rt + i*2, 1);
 						if(i == 0){
-							GEN_RLWINM(ppc, R2, R3, 0, 8, 28);
+							GEN_RLWINM(ppc, DYNAREG_TEMP, R3, 0, 8, 28);
 							set_next_dst(ppc);
-							GEN_STFDUX(ppc, rt, R2, DYNAREG_RDRAM);
+							GEN_STFDUX(ppc, rt, DYNAREG_TEMP, DYNAREG_RDRAM);
 							set_next_dst(ppc);
 						} else {
-							GEN_STFD(ppc, rt, i*8, R2);
+							GEN_STFD(ppc, rt, i*8, DYNAREG_TEMP);
 							set_next_dst(ppc);
 						}
 					}
@@ -6830,14 +6830,14 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					set_next_dst(ppc);
 					GEN_BEQ(ppc, CR2, 6, 0, 0);
 					set_next_dst(ppc);
-					GEN_RLWINM(ppc, R2, R3, 0, 8, 29);
+					GEN_RLWINM(ppc, DYNAREG_TEMP, R3, 0, 8, 29);
 					set_next_dst(ppc);
-					GEN_STWUX(ppc, rt, R2, DYNAREG_RDRAM);
+					GEN_STWUX(ppc, rt, DYNAREG_TEMP, DYNAREG_RDRAM);
 					set_next_dst(ppc);
 					if(isUncached) check_memory();
-					GEN_MFCR(ppc, R2);
+					GEN_MFCR(ppc, DYNAREG_TEMP);
 					set_next_dst(ppc);
-					GEN_RLWINM(ppc, mapRegisterNew(_rt, 0), R2, 10, 31, 31);
+					GEN_RLWINM(ppc, mapRegisterNew(_rt, 0), DYNAREG_TEMP, 10, 31, 31);
 					set_next_dst(ppc);
 					GEN_STW(ppc, DYNAREG_ZERO, SDAREL(llbit), R13);
 					set_next_dst(ppc);
@@ -6852,16 +6852,16 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					set_next_dst(ppc);
 					GEN_BEQ(ppc, CR2, 7, 0, 0);
 					set_next_dst(ppc);
-					GEN_RLWINM(ppc, R2, R3, 0, 8, 28);
+					GEN_RLWINM(ppc, DYNAREG_TEMP, R3, 0, 8, 28);
 					set_next_dst(ppc);
-					GEN_STWUX(ppc, rt.hi, R2, DYNAREG_RDRAM);
+					GEN_STWUX(ppc, rt.hi, DYNAREG_TEMP, DYNAREG_RDRAM);
 					set_next_dst(ppc);
-					GEN_STW(ppc, rt.lo, 4, R2);
+					GEN_STW(ppc, rt.lo, 4, DYNAREG_TEMP);
 					set_next_dst(ppc);
 					if(isUncached) check_memory();
-					GEN_MFCR(ppc, R2);
+					GEN_MFCR(ppc, DYNAREG_TEMP);
 					set_next_dst(ppc);
-					GEN_RLWINM(ppc, mapRegisterNew(_rt, 0), R2, 10, 31, 31);
+					GEN_RLWINM(ppc, mapRegisterNew(_rt, 0), DYNAREG_TEMP, 10, 31, 31);
 					set_next_dst(ppc);
 					GEN_STW(ppc, DYNAREG_ZERO, SDAREL(llbit), R13);
 					set_next_dst(ppc);
@@ -6872,9 +6872,9 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					int rt = mapRegister(_rt);
 					int word = mapRegisterTemp();
 					int mask = mapRegisterTemp();
-					GEN_RLWINM(ppc, R2, R3, 0, 8, 31);
+					GEN_RLWINM(ppc, DYNAREG_TEMP, R3, 0, 8, 31);
 					set_next_dst(ppc);
-					GEN_LWZUX(ppc, word, R2, DYNAREG_RDRAM);
+					GEN_LWZUX(ppc, word, DYNAREG_TEMP, DYNAREG_RDRAM);
 					set_next_dst(ppc);
 					GEN_CLRLSLWI(ppc, R0, R3, 30, 3);
 					set_next_dst(ppc);
@@ -6888,7 +6888,7 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					set_next_dst(ppc);
 					GEN_OR(ppc, word, word, R0);
 					set_next_dst(ppc);
-					GEN_STW(ppc, word, 0, R2);
+					GEN_STW(ppc, word, 0, DYNAREG_TEMP);
 					set_next_dst(ppc);
 					if(isUncached) check_memory();
 					unmapRegisterTemp(word);
@@ -6902,9 +6902,9 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					int mask = mapRegisterTemp();
 					GEN_NEG(ppc, R0, R3);
 					set_next_dst(ppc);
-					GEN_RLWINM(ppc, R2, R3, 0, 8, 31);
+					GEN_RLWINM(ppc, DYNAREG_TEMP, R3, 0, 8, 31);
 					set_next_dst(ppc);
-					GEN_LWZUX(ppc, word, R2, DYNAREG_RDRAM);
+					GEN_LWZUX(ppc, word, DYNAREG_TEMP, DYNAREG_RDRAM);
 					set_next_dst(ppc);
 					GEN_CLRLSLWI(ppc, R0, R0, 30, 3);
 					set_next_dst(ppc);
@@ -6918,7 +6918,7 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					set_next_dst(ppc);
 					GEN_OR(ppc, word, word, R0);
 					set_next_dst(ppc);
-					GEN_STW(ppc, word, 0, R2);
+					GEN_STW(ppc, word, 0, DYNAREG_TEMP);
 					set_next_dst(ppc);
 					if(isUncached) check_memory();
 					unmapRegisterTemp(word);
@@ -6931,11 +6931,11 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					int hi = mapRegisterTemp();
 					int lo = mapRegisterTemp();
 					int mask = mapRegisterTemp();
-					GEN_RLWINM(ppc, R2, R3, 0, 8, 31);
+					GEN_RLWINM(ppc, DYNAREG_TEMP, R3, 0, 8, 31);
 					set_next_dst(ppc);
-					GEN_LWZUX(ppc, hi, R2, DYNAREG_RDRAM);
+					GEN_LWZUX(ppc, hi, DYNAREG_TEMP, DYNAREG_RDRAM);
 					set_next_dst(ppc);
-					GEN_LWZ(ppc, lo, 4, R2);
+					GEN_LWZ(ppc, lo, 4, DYNAREG_TEMP);
 					set_next_dst(ppc);
 					GEN_RLWINM_(ppc, mask, R3, 3, 26, 26);
 					set_next_dst(ppc);
@@ -6963,9 +6963,9 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					set_next_dst(ppc);
 					GEN_OR(ppc, hi, hi, R0);
 					set_next_dst(ppc);
-					GEN_STW(ppc, hi, 0, R2);
+					GEN_STW(ppc, hi, 0, DYNAREG_TEMP);
 					set_next_dst(ppc);
-					GEN_STW(ppc, lo, 4, R2);
+					GEN_STW(ppc, lo, 4, DYNAREG_TEMP);
 					set_next_dst(ppc);
 					if(isUncached) check_memory();
 					unmapRegisterTemp(hi);
@@ -6981,11 +6981,11 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					int mask = mapRegisterTemp();
 					GEN_NEG(ppc, R0, R3);
 					set_next_dst(ppc);
-					GEN_RLWINM(ppc, R2, R3, 0, 8, 31);
+					GEN_RLWINM(ppc, DYNAREG_TEMP, R3, 0, 8, 31);
 					set_next_dst(ppc);
-					GEN_LWZUX(ppc, hi, R2, DYNAREG_RDRAM);
+					GEN_LWZUX(ppc, hi, DYNAREG_TEMP, DYNAREG_RDRAM);
 					set_next_dst(ppc);
-					GEN_LWZ(ppc, lo, 4, R2);
+					GEN_LWZ(ppc, lo, 4, DYNAREG_TEMP);
 					set_next_dst(ppc);
 					GEN_RLWINM_(ppc, mask, R0, 3, 26, 26);
 					set_next_dst(ppc);
@@ -7013,9 +7013,9 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					set_next_dst(ppc);
 					GEN_OR(ppc, lo, lo, R0);
 					set_next_dst(ppc);
-					GEN_STW(ppc, hi, 0, R2);
+					GEN_STW(ppc, hi, 0, DYNAREG_TEMP);
 					set_next_dst(ppc);
-					GEN_STW(ppc, lo, 4, R2);
+					GEN_STW(ppc, lo, 4, DYNAREG_TEMP);
 					set_next_dst(ppc);
 					if(isUncached) check_memory();
 					unmapRegisterTemp(hi);

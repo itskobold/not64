@@ -33,7 +33,7 @@ void ResetCallback();
 
 Input::Input()
 {
-	PAD_SetSamplingRate(pollRate);
+	SI_SetSamplingRate(pollRate);	// libogc-rice's PAD_SetSamplingRate did just this
 	PAD_Init();
 #ifdef HW_RVL
 	WPAD_Init();

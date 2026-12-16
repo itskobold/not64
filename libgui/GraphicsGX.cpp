@@ -28,6 +28,42 @@
 
 void video_mode_init(GXRModeObj *rmode, unsigned int *fb1, unsigned int *fb2);
 
+/* PAL 288p (the PAL 240p): libogc-rice's mode, which devkitPro libogc doesn't have. Plain data;
+   devkitPro's PAL timing (VI_MAX_HEIGHT_PAL 576) takes it as it is. */
+static GXRModeObj TVPal288DsAaScale =
+{
+	VI_TVMODE_PAL_DS,	   // viTVMode
+	640,			// fbWidth
+	240,			// efbHeight
+	288,			// xfbHeight
+	(VI_MAX_WIDTH_PAL - 640)/2,		 // viXOrigin
+	(VI_MAX_HEIGHT_PAL - 576)/2,		// viYOrigin
+	640,			// viWidth
+	576,			// viHeight
+	VI_XFBMODE_SF,  // xfbMode
+	GX_FALSE,	   // rgb (devkitPro libogc's GXRModeObj has it, libogc-rice's doesn't)
+	GX_FALSE,	   // field_rendering
+	GX_TRUE,		// aa
+
+	// sample points arranged in increasing Y order
+	{
+		{3,2},{9,6},{3,10},  // pix 0, 3 sample points, 1/12 units, 4 bits each
+		{3,2},{9,6},{3,10},  // pix 1
+		{9,2},{3,6},{9,10},  // pix 2
+		{9,2},{3,6},{9,10}   // pix 3
+	},
+	// vertical filter[7], 1/64 units, 6 bits each
+	{
+		 0,		 // line n-1
+		 0,		 // line n-1
+		21,		 // line n
+		22,		 // line n
+		21,		 // line n
+		 0,		 // line n+1
+		 0		  // line n+1
+	}
+};
+
 namespace menu {
 
 Graphics::Graphics(GXRModeObj *rmode)
@@ -116,7 +152,9 @@ Graphics::Graphics(GXRModeObj *rmode)
 		memcpy( &vmode_phys, vmode, sizeof(GXRModeObj));
 		break;
 	case VIDEOMODE_576SF:
-		vmode = &TVPal576IntScale;
+		// libogc-rice's single-field 576i needs its own frame buffer mode (PSF), which devkitPro
+		// libogc doesn't have: the 576i mode instead
+		vmode = &TVPal576IntDfScale;
 		memcpy( &vmode_phys, vmode, sizeof(GXRModeObj));
 		break;
 	case VIDEOMODE_288P:
@@ -128,48 +166,28 @@ Graphics::Graphics(GXRModeObj *rmode)
 		memcpy( &vmode_phys, vmode, sizeof(GXRModeObj));
 		break;
 	}
+	/* The double widths (1280, 1408, 1440) used libogc-rice's VI_STEREO output, which devkitPro
+	   libogc doesn't have: their single widths instead. libogc-rice's pixel clock choice, trap
+	   filter and aspect ratio (a Wii U register) are gone too: devkitPro libogc picks the clock
+	   from the mode (54 MHz for progressive) and keeps the trap filter off. */
 	switch (videoWidth)
 	{
 	case VIDEOWIDTH_640:
-		vmode->viTVMode &= ~VI_STEREO;
+	case VIDEOWIDTH_1280:
 		vmode->viWidth   = 640;
 		vmode->viXOrigin = 40;
 		break;
 	case VIDEOWIDTH_704:
-		vmode->viTVMode &= ~VI_STEREO;
+	case VIDEOWIDTH_1408:
 		vmode->viWidth   = 704;
 		vmode->viXOrigin = 8;
 		break;
 	case VIDEOWIDTH_720:
-		vmode->viTVMode &= ~VI_STEREO;
+	case VIDEOWIDTH_1440:
 		vmode->viWidth   = 720;
 		vmode->viXOrigin = 0;
 		break;
-	case VIDEOWIDTH_1280:
-		vmode->viTVMode |= VI_STEREO;
-		vmode->viWidth   = 1280;
-		vmode->viXOrigin = 80;
-		break;
-	case VIDEOWIDTH_1408:
-		vmode->viTVMode |= VI_STEREO;
-		vmode->viWidth   = 1408;
-		vmode->viXOrigin = 16;
-		break;
-	case VIDEOWIDTH_1440:
-		vmode->viTVMode |= VI_STEREO;
-		vmode->viWidth   = 1440;
-		vmode->viXOrigin = 0;
-		break;
 	}
-
-	if(pixelClock == PIXELCLOCK_27MHZ)		vmode->viTVMode &= ~VI_CLOCK_54MHZ;
-	else if(pixelClock == PIXELCLOCK_54MHZ)	vmode->viTVMode |=  VI_CLOCK_54MHZ;
-
-#ifdef HW_RVL
-	VIDEO_SetTrapFilter(trapFilter);
-	if(screenMode)	VIDEO_SetAspectRatio(VI_DISPLAY_BOTH, VI_ASPECT_1_1);
-	else			VIDEO_SetAspectRatio(VI_DISPLAY_BOTH, VI_ASPECT_3_4);
-#endif
 
 	VIDEO_Configure(vmode);
 
@@ -183,7 +201,7 @@ Graphics::Graphics(GXRModeObj *rmode)
 
 	VIDEO_SetNextFramebuffer(xfb[which_fb]);
 	VIDEO_Flush();
-	VIDEO_WaitForFlush();
+	VIDEO_WaitVSync();
 	which_fb ^= 1;
 
 	//Pass vmode, xfb[0] and xfb[1] back to main program
@@ -248,7 +266,7 @@ void Graphics::drawInit()
 	GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_TEX0, GX_TEX_ST, GX_F32, 0);
 
 	GX_ClearVtxDesc();
-	GX_SetVtxDesc(GX_VA_PNMTXIDX, GX_PNMTX0);
+	GX_SetVtxDesc(GX_VA_PTNMTXIDX, GX_PNMTX0);
 	GX_SetVtxDesc(GX_VA_TEX0MTXIDX, GX_TEXMTX0);
 	GX_SetVtxDesc(GX_VA_POS, GX_DIRECT);
 	GX_SetVtxDesc(GX_VA_CLR0, GX_DIRECT);
@@ -272,7 +290,7 @@ void Graphics::swapBuffers()
 		VIDEO_SetBlack(false);
 	}
 	VIDEO_Flush();
-	VIDEO_WaitForFlush();
+	VIDEO_WaitVSync();
 	which_fb ^= 1;
 }
 

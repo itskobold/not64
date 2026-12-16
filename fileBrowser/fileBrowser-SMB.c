@@ -93,7 +93,7 @@ static void* init_network(void *args) {
 
     if(!net_initialized) {
       netInitPending = 1;
-      res = if_config(ip, NULL, NULL, true);
+      res = if_config(ip, NULL, NULL, true, 20);
       if(res >= 0) {
         net_initialized = 1;
       }
@@ -116,7 +116,7 @@ static void* init_network(void *args) {
 }
 
 void init_network_thread() {
-  LWP_CreateThread (&initnetthread, init_network, NULL, NULL, 0, LWP_PRIO_NORMAL);
+  LWP_CreateThread (&initnetthread, init_network, NULL, NULL, 0, 64);	// libogc-rice's LWP_PRIO_NORMAL
 }
 
 // Connect to the share specified in settings.cfg

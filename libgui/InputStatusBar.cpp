@@ -154,65 +154,10 @@ void InputStatusBar::drawComponent(Graphics& gfx)
 		case PADTYPE_WII:
 			s32 err;
 			err = WPAD_Probe((int)padAssign[i], &type);
-			controller_ExtenmoteGC.available[(int)padAssign[i]] = (err == WPAD_ERR_NONE && type == WPAD_EXP_GC) ? 1 : 0;
-			controller_ExtenmoteN64.available[(int)padAssign[i]] = (err == WPAD_ERR_NONE && type == WPAD_EXP_N64) ? 1 : 0;
-			controller_ExtenmoteSNES.available[(int)padAssign[i]] = (err == WPAD_ERR_NONE && type == WPAD_EXP_SNES) ? 1 : 0;
-			controller_ExtenmoteNES.available[(int)padAssign[i]] = (err == WPAD_ERR_NONE && type == WPAD_EXP_NES) ? 1 : 0;
-			controller_WiiUPro.available[(int)padAssign[i]] = (err == WPAD_ERR_NONE && type == WPAD_EXP_WIIUPRO) ? 1 : 0;
 			controller_Classic.available[(int)padAssign[i]] = (err == WPAD_ERR_NONE && type == WPAD_EXP_CLASSIC) ? 1 : 0;
 			controller_WiimoteNunchuk.available[(int)padAssign[i]] = (err == WPAD_ERR_NONE && type == WPAD_EXP_NUNCHUK) ? 1 : 0;
 			controller_Wiimote.available[(int)padAssign[i]] = (err == WPAD_ERR_NONE && type == WPAD_EXP_NONE) ? 1 : 0;
-			if (controller_ExtenmoteGC.available[(int)padAssign[i]])
-			{
-				assign_controller(i, &controller_ExtenmoteGC, (int)padAssign[i]);
-//				gfx.setColor(activeColor);
-//				IplFont::getInstance().drawInit(activeColor);
-				gfx.setColor(controllerColors[i]);
-				IplFont::getInstance().drawInit(controllerColors[i]);
-				statusIcon = Resources::getInstance().getImage(Resources::IMAGE_CONTROLLER_GAMECUBE);
-//				sprintf (statusText, "Pad%d: GC%d", i+1, padAssign[i]+1);
-			}
-			else if (controller_ExtenmoteN64.available[(int)padAssign[i]])
-			{
-				assign_controller(i, &controller_ExtenmoteN64, (int)padAssign[i]);
-//				gfx.setColor(activeColor);
-//				IplFont::getInstance().drawInit(activeColor);
-				gfx.setColor(controllerColors[i]);
-				IplFont::getInstance().drawInit(controllerColors[i]);
-				statusIcon = Resources::getInstance().getImage(Resources::IMAGE_CONTROLLER_GAMECUBE);
-//				sprintf (statusText, "Pad%d: N64%d", i+1, padAssign[i]+1);
-			}
-			else if (controller_ExtenmoteSNES.available[(int)padAssign[i]])
-			{
-				assign_controller(i, &controller_ExtenmoteSNES, (int)padAssign[i]);
-//				gfx.setColor(activeColor);
-//				IplFont::getInstance().drawInit(activeColor);
-				gfx.setColor(controllerColors[i]);
-				IplFont::getInstance().drawInit(controllerColors[i]);
-				statusIcon = Resources::getInstance().getImage(Resources::IMAGE_CONTROLLER_CLASSIC);
-//				sprintf (statusText, "Pad%d: SNES%d", i+1, padAssign[i]+1);
-			}
-			else if (controller_ExtenmoteNES.available[(int)padAssign[i]])
-			{
-				assign_controller(i, &controller_ExtenmoteNES, (int)padAssign[i]);
-//				gfx.setColor(activeColor);
-//				IplFont::getInstance().drawInit(activeColor);
-				gfx.setColor(controllerColors[i]);
-				IplFont::getInstance().drawInit(controllerColors[i]);
-				statusIcon = Resources::getInstance().getImage(Resources::IMAGE_CONTROLLER_CLASSIC);
-//				sprintf (statusText, "Pad%d: NES%d", i+1, padAssign[i]+1);
-			}
-			else if (controller_WiiUPro.available[(int)padAssign[i]])
-			{
-				assign_controller(i, &controller_WiiUPro, (int)padAssign[i]);
-//				gfx.setColor(activeColor);
-//				IplFont::getInstance().drawInit(activeColor);
-				gfx.setColor(controllerColors[i]);
-				IplFont::getInstance().drawInit(controllerColors[i]);
-				statusIcon = Resources::getInstance().getImage(Resources::IMAGE_CONTROLLER_WIIUPRO);
-//				sprintf (statusText, "Pad%d: WUP%d", i+1, padAssign[i]+1);
-			}
-			else if (controller_Classic.available[(int)padAssign[i]])
+			if (controller_Classic.available[(int)padAssign[i]])
 			{
 				assign_controller(i, &controller_Classic, (int)padAssign[i]);
 //				gfx.setColor(activeColor);

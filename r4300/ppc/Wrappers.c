@@ -77,7 +77,7 @@ inline unsigned int dyna_run(PowerPC_func* func, PowerPC_instr* code){
 		"2:               \n"
 		: "=r" (r3), "=r" (r30), "=r" (return_addr), "=r" (link_branch)
 		: "r" (code), "r" (r29), "r" (r30), "r" (r31)
-		: "r0", "r2", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
+		: "r0", "r28", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
 		  "fr0", "fr1", "fr2", "fr3", "fr4", "fr5", "fr6", "fr7", "fr8", "fr9", "fr10", "fr11", "fr12", "fr13",
 		  "lr", "ctr", "cr0", "cr1", "cr2", "cr3", "cr4", "cr5", "cr6", "cr7", "ca");
 

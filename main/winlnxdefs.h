@@ -31,6 +31,7 @@
 #define WINLNXDEFS_H
 
 #include <gctypes.h>
+#include <gcbool.h>	// BOOL, TRUE, FALSE: libogc-rice had them in gctypes.h
 //typedef unsigned int BOOL;
 typedef unsigned long DWORD;
 typedef unsigned short WORD;

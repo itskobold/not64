@@ -43,7 +43,7 @@ static int nextLRUVal;
 static char availableRegsDefault[32] = {
 	0, /* r0 is mostly used for saving/restoring lr: used as a temp */
 	0, /* sp: leave alone! */
-	0, /* r2: used as a temp */
+	0, /* r2: devkitPro libogc's small data (_SDA2_BASE_): leave alone! */
 	1,1,1,1,1,1,1,1, /* Volatile argument registers */
 	1,1, /* Volatile registers */
 	0, /* r13 is small data area: leave alone! */

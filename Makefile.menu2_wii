@@ -1,6 +1,5 @@
 #Makefile MUPEN64 for glN64 + MenuV2 + Wii 
 
-DEVKITRICE	?= /opt/devkitrice
 DEVKITPRO	?= /opt/devkitpro
 
 CC		=powerpc-eabi-gcc
@@ -10,11 +9,11 @@ AS		=powerpc-eabi-as
 COMMON_FLAGS = -pipe -Ofast -Wall -Wno-multichar -mrvl -mcpu=750 -meabi -msdata=data -mhard-float -flto=auto \
 	  -DGEKKO -DWII -DRELEASE -DMENU_V2 -DGLN64_GX -DUSE_EXPANSION \
 	  -DPPC_DYNAREC -DUSE_RECOMP_CACHE -DFASTMEM -DNDEBUG \
-	  -I$(DEVKITRICE)/usr/include -I$(DEVKITPRO)/portlibs/ppc/include
+	  -I$(DEVKITPRO)/libogc/include -I$(DEVKITPRO)/portlibs/ppc/include
 
 CFLAGS  = $(COMMON_FLAGS) -std=gnu17 -fgnu89-inline -fpermissive
 
-LDFLAGS	=$(COMMON_FLAGS) -L$(DEVKITRICE)/usr/lib/wii -L$(DEVKITPRO)/portlibs/ppc/lib -Wl,-Map,$(notdir $@).map -Wl,--cref
+LDFLAGS	=$(COMMON_FLAGS) -L$(DEVKITPRO)/libogc/lib/wii -L$(DEVKITPRO)/portlibs/ppc/lib -Wl,-Map,$(notdir $@).map -Wl,--cref
 
 CXXFLAGS=$(COMMON_FLAGS) -std=gnu++98 -Wno-narrowing -fpermissive
 
@@ -88,7 +87,6 @@ OBJ		=main/rom_gc.o \
 		main/md5.o \
 		main/savestates_gc.o \
 		r4300/profile.o \
-		main/ata.o \
 		main/dsi_handler.o \
 		main/wii_vm.o \
 
@@ -100,7 +98,6 @@ OBJ_PPC		=r4300/ppc/MIPS-to-PPC.o \
 
 OBJ_INPUT	=gc_input/main.o \
 		gc_input/controller-GC.o \
-		gc_input/controller-Extenmote.o \
 		gc_input/controller-Classic.o \
 		gc_input/controller-WiimoteNunchuk.o
 

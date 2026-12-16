@@ -4,7 +4,7 @@
 
 #include <stdio.h>
 #include "winlnxdefs.h"
-#include <ogc/timesupp.h>
+#include <ogc/lwp_watchdog.h>	// gettime, ticks_to_*: libogc-rice's ogc/timesupp.h
 #include <ogc/lwp_watchdog.h>
 #include "rom.h"
 #include "timers.h"

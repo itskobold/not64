@@ -13,15 +13,16 @@ LICENSE:
 QUICK USAGE:
  * ROMs can be z64 (big-endian) or v64 (little endian), or .n64, of any size, or zipped (.zip)
  * Put ROMs in sd:/ROMS/N64, or in a folder directly inside it
-    All save types will automatically be placed in sd:/not64/saves
+    All save types will automatically be placed in N64/saves on the USB drive
+    (settings.cfg's NativeDevice and StatesDevice can choose the SD card instead)
  * Load the executable from the HBC or in the loader of your choice
     'Load ROM' lists the games on the SD card; select one to load it
       (L/R or -/+ change page, B goes back to the main menu)
     Launchers such as WiiFlow can start a game directly with the argument
       rompath = "sd:/ROMS/N64/<file>" (add SkipMenu = 1 to skip the menu)
  * Select 'Play Game' (at the top of the main menu) to play
- * To open the menu during a game, press Home on a Wii Remote, Classic Controller or
-   Wii U Pro Controller (the PS button on a DS4 under fakemote), hold Start and Z for a
+ * To open the menu during a game, press Home on a Wii Remote or Classic Controller
+   (the PS button on a DS4 under fakemote), hold Start and Z for a
    second on a GC pad, use the controller's menu combo, or press the reset button
      (Note: this must be done to save your game; it will not be done automatically)
  * In the main menu, Home or Start on a GC pad resumes the game
@@ -68,6 +69,27 @@ Settings:
      turning off the console
    * Copy Saves: Not yet implemented
    * Delete Saves: Not yet implemented
+
+KNOWN ISSUES (this fork, 2026-12-16):
+ * Since 2026-12-16 the Wii build uses devkitPro's libogc 2.11.0 (devkitPPC r47.1), not
+   libogc-rice. Builds of libogc-rice with a public devkitPPC wouldn't start. Games now boot
+   and play from the Homebrew Channel, but emulation accuracy still has a lot of work to do:
+   there are rendering and compatibility problems that need to be ironed out.
+ * Graphics corruption: garbled textures appear during a game, and they stay on screen in
+   Not64's own menu afterwards. Something is overwriting memory it shouldn't. Not investigated
+   yet. The suspects are:
+   - libogc-rice behaviour the port doesn't reproduce yet (GX, VI, or how MEM2 is shared
+     with Not64's fixed layout in gc_memory/MEM2.h)
+   - the emulator's own long-standing rendering problems, which the earlier release also had
+ * Dropped in the port:
+   - Extenmote adapters and the Wii U Pro Controller
+   - the player LED on Wii Remotes
+   - the GC pad's analog A/B mappings (A-Mid, B-Mid)
+   - the single-field 576i mode (576i instead)
+   - the 1280/1408/1440 widths (640/704/720 instead)
+   - the pixel clock and trap filter settings
+   - the Wii U aspect ratio signal
+   Wii Remotes, Nunchuks, Classic Controllers, GC pads and DS4 through fakemote work.
 
 COMPATIBILITY LIST:
  Please visit http://emulatemii.com/wii64/compatList/ to see what runs

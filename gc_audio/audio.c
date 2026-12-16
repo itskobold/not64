@@ -122,7 +122,8 @@ EXPORT void CALL AiLenChanged(void)
 		}
 		
 		if (scalePitch || Timers.vis > VILimit)
-			AESND_SetVoiceFrequencyRatio(voice, (Timers.vis * freq) / (VILimit * DSP_DEFAULT_FREQ));
+			// libogc-rice's AESND_SetVoiceFrequencyRatio(voice, f / DSP_DEFAULT_FREQ) is this
+			AESND_SetVoiceFrequency(voice, (Timers.vis * freq) / VILimit);
 		
 		IRQ_Restore(level);
 	}

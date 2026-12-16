@@ -28,6 +28,7 @@
 **/
 
 #include <stdio.h>
+#include <gcbool.h>	// BOOL, TRUE, FALSE
 #include <stdlib.h>
 
 #ifdef USE_GUI

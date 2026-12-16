@@ -35,6 +35,7 @@
 #endif
 
 #include <stdio.h>
+#include <gcbool.h>	// BOOL, TRUE, FALSE
 #include <malloc.h>
 #include "dma.h"
 #include "memory.h"

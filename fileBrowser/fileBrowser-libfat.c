@@ -30,7 +30,9 @@
 #include <unistd.h>
 #include <sys/dir.h>
 #include "fileBrowser.h"
+#ifndef HW_RVL
 #include "../main/ata.h"
+#endif
 #include <sdcard/gcsd.h>
 
 extern int stop;
@@ -41,16 +43,24 @@ extern int stop;
 
 #ifdef HW_RVL
 #include <sdcard/wiisd_io.h>
+#include <sdcard/gcsd.h>
 #include <ogc/usbstorage.h>
 static DISC_INTERFACE* frontsd = &__io_wiisd;
 static DISC_INTERFACE* usb = &__io_usbstorage;
 #else
 #include <ogc/dvd.h>
 static DISC_INTERFACE* gcloader = &__io_gcode;
-#endif
+// IDE-EXI adapters in the memory card slots: in the GameCube build only (main/ata.c needs
+// libogc-rice's disc interface; the Wii build uses devkitPro libogc)
 static DISC_INTERFACE* ideexia = &__io_ataa;
 static DISC_INTERFACE* ideexib = &__io_atab;
 static DISC_INTERFACE* ideexic = &__io_ata1;
+#endif
+
+// libogc-rice's priority for these threads (devkitPro libogc doesn't name one)
+#ifndef LWP_PRIO_NORMAL
+#define LWP_PRIO_NORMAL 64
+#endif
 
 // Threaded insertion/removal detection
 #define THREAD_SLEEP 100
@@ -105,7 +115,7 @@ fileBrowser_file saveDir_libfat_Default =
 	 };
 	 
 fileBrowser_file saveDir_libfat =
-	{ "fat:/not64/saves",
+	{ "fat:/N64/saves",	// the USB drive: named for the console, like the other emulators'
 	  0,
 	  0,
 	  0,
@@ -164,12 +174,12 @@ static void *removalCallback (void *arg)
   {
 #ifdef HW_RVL
     if(sdMounted==FRONTSD)
-      if(!frontsd->isInserted(frontsd)) {
+      if(!frontsd->isInserted()) {
         sdNeedsUnmount=FRONTSD;
         sdMounted=0;
       }
     if(fatMounted==USB)
-      if(!usb->isInserted(usb)) {
+      if(!usb->isInserted()) {
         fatNeedsUnmount=USB;
         fatMounted = 0;
       }
@@ -327,11 +337,11 @@ int fileBrowser_libfat_init(fileBrowser_file* f){
         sdMounted = FRONTSD;
         res = 1;
       }
-      else if(fatMountSimple("sd", get_io_gcsdb())) {
+      else if(fatMountSimple("sd", &__io_gcsdb)) {	// SD Gecko in slot B, then A
         sdMounted = CARD_B;
         res = 1;
       }
-      else if(fatMountSimple("sd", get_io_gcsda())) {
+      else if(fatMountSimple("sd", &__io_gcsda)) {
         sdMounted = CARD_A;
         res = 1;
       }
@@ -339,8 +349,10 @@ int fileBrowser_libfat_init(fileBrowser_file* f){
     }
     else
       res = 1;
-    if(res)
+    if(res) {
       mkdir("sd:/not64", 0755);
+      mkdir("sd:/not64/saves", 0755);
+    }
   }
   else if(!strncmp(f->name, "fat", 3)) {
     if(!fatMounted) {
@@ -354,20 +366,14 @@ int fileBrowser_libfat_init(fileBrowser_file* f){
         fatMounted = USB;
         res = 1;
       }
-      else if(fatMountSimple("fat", ideexib)) {
-        fatMounted = CARD_B;
-        res = 1;
-      }
-      else if(fatMountSimple("fat", ideexia)) {
-        fatMounted = CARD_A;
-        res = 1;
-      }
       continueRemovalThread();
     }
     else
       res = 1;
-    if(res)
-      mkdir("fat:/not64", 0755);
+    if(res) {
+      mkdir("fat:/N64", 0755);
+      mkdir("fat:/N64/saves", 0755); // saves and save states: fopen doesn't make folders
+    }
   }
 #else
   if(!strncmp(f->name, "sd", 2)) {
@@ -391,8 +397,10 @@ int fileBrowser_libfat_init(fileBrowser_file* f){
     }
     else
       res = 1;
-    if(res)
+    if(res) {
       mkdir("sd:/not64", 0755);
+      mkdir("sd:/not64/saves", 0755);
+    }
   }
   else if(!strncmp(f->name, "fat", 3)) {
     if(!fatMounted) {
@@ -415,8 +423,10 @@ int fileBrowser_libfat_init(fileBrowser_file* f){
     }
     else
       res = 1;
-    if(res)
-      mkdir("fat:/not64", 0755);
+    if(res) {
+      mkdir("fat:/N64", 0755);
+      mkdir("fat:/N64/saves", 0755); // saves and save states: fopen doesn't make folders
+    }
   }
 #endif
   if(res)

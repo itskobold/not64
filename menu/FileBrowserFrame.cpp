@@ -213,9 +213,9 @@ void FileBrowserFrame::drawChildren(menu::Graphics &gfx)
 			{
 				u16 currentButtonsDownGC = (currentButtonsGC ^ previousButtonsGC[i]) & currentButtonsGC;
 				previousButtonsGC[i] = currentButtonsGC;
-				if (currentButtonsDownGC & PAD_BUTTON_R)
+				if (currentButtonsDownGC & PAD_TRIGGER_R)
 					flipPage(+1);
-				else if (currentButtonsDownGC & PAD_BUTTON_L)
+				else if (currentButtonsDownGC & PAD_TRIGGER_L)
 					flipPage(-1);
 				break;
 			}
@@ -228,19 +228,8 @@ void FileBrowserFrame::drawChildren(menu::Graphics &gfx)
 				switch (wpad[i].exp.type)
 				{
 				case WPAD_EXP_CLASSIC:
-				case WPAD_EXP_WIIUPRO:
 					next = WPAD_CLASSIC_BUTTON_FULL_R | WPAD_CLASSIC_BUTTON_ZR;
 					prev = WPAD_CLASSIC_BUTTON_FULL_L | WPAD_CLASSIC_BUTTON_ZL;
-					break;
-				case WPAD_EXP_NES:
-				case WPAD_EXP_SNES:
-				case WPAD_EXP_N64:
-					next = WPAD_SNES_BUTTON_R;
-					prev = WPAD_SNES_BUTTON_L;
-					break;
-				case WPAD_EXP_GC:
-					next = WPAD_GC_BUTTON_R;
-					prev = WPAD_GC_BUTTON_L;
 					break;
 				default:
 					next = WPAD_BUTTON_PLUS;

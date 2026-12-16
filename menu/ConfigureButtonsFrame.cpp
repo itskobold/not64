@@ -211,13 +211,8 @@ ConfigureButtonsFrame::~ConfigureButtonsFrame()
 
 }
 
-static char controllerTypeStrings[10][16] =
+static char controllerTypeStrings[5][16] =
 	{ "GameCube",
-	  "Extenmote GC",
-	  "Extenmote N64",
-	  "Extenmote SNES",
-	  "Extenmote NES",
-	  "WiiU Pro",
 	  "Classic",
 	  "Wiimote+Nunchuk",
 	  "Wiimote",
@@ -226,11 +221,6 @@ static char controllerTypeStrings[10][16] =
 enum ActivePadType
 {
 	ACTIVEPADTYPE_GAMECUBE=0,
-	ACTIVEPADTYPE_EXTENMOTEGC,
-	ACTIVEPADTYPE_EXTENMOTEN64,
-	ACTIVEPADTYPE_EXTENMOTESNES,
-	ACTIVEPADTYPE_EXTENMOTENES,
-	ACTIVEPADTYPE_WIIUPRO,
 	ACTIVEPADTYPE_CLASSIC,
 	ACTIVEPADTYPE_WIIMOTENUNCHUCK,
 	ACTIVEPADTYPE_WIIMOTE,
@@ -260,16 +250,6 @@ void ConfigureButtonsFrame::activateSubmenu(int submenu)
 	if (virtualControllers[activePad].control == &controller_GC)
 		activePadType = ACTIVEPADTYPE_GAMECUBE;
 #ifdef HW_RVL
-	else if (virtualControllers[activePad].control == &controller_ExtenmoteGC)
-		activePadType = ACTIVEPADTYPE_EXTENMOTEGC;
-	else if (virtualControllers[activePad].control == &controller_ExtenmoteN64)
-		activePadType = ACTIVEPADTYPE_EXTENMOTEN64;
-	else if (virtualControllers[activePad].control == &controller_ExtenmoteSNES)
-		activePadType = ACTIVEPADTYPE_EXTENMOTESNES;
-	else if (virtualControllers[activePad].control == &controller_ExtenmoteNES)
-		activePadType = ACTIVEPADTYPE_EXTENMOTENES;
-	else if (virtualControllers[activePad].control == &controller_WiiUPro)
-		activePadType = ACTIVEPADTYPE_WIIUPRO;
 	else if (virtualControllers[activePad].control == &controller_Classic)
 		activePadType = ACTIVEPADTYPE_CLASSIC;
 	else if (virtualControllers[activePad].control == &controller_WiimoteNunchuk)

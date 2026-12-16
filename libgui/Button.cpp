@@ -131,7 +131,7 @@ void Button::setFontSize(float size)
 	fontSize = size;
 }
 
-#include <ogc/timesupp.h>
+#include <ogc/lwp_watchdog.h>	// gettime, ticks_to_*: libogc-rice's ogc/timesupp.h
 
 void Button::setLabelMode(int mode)
 {

@@ -31,6 +31,12 @@
 #include "rom.h"
 #include "gczip.h"
 #include "wii_vm.h"
+#include <ogc/lwp_watchdog.h>
+
+/* MEM2's size: 64 MB on a retail Wii and on a Wii U. libogc-rice could tell (development
+   consoles have 128 or 256 MB); devkitPro libogc can't, so a retail console's is taken. */
+#define SYS_GetPhysicalMem2Size()	(64*MB)
+#define SYS_GetSimulatedMem2Size()	(64*MB)
 
 void LoadingBar_showBar(float percent, const char* string);
 
@@ -145,7 +151,8 @@ int ROMCache_load(fileBrowser_file* file)
 {
 	char txt[128];
 	int bytes_read;
-	unsigned i = 0, count = 0;
+	unsigned i = 0;
+	u64 count = 0;
 	
 	if (ROMTooBig) {
 		void* VMBase = VM_Init(rom_length, ROMCACHE_SIZE);
@@ -188,9 +195,10 @@ int ROMCache_load(fileBrowser_file* file)
 		byte_swap(ROMCache + (i & ~3), bytes_read + (i & 3));
 		i += bytes_read;
 		
-		if (VIDEO_GetRetraceCount() - count > 2) {
+		// the bar every 3 frames (50 ms): libogc-rice's VIDEO_GetRetraceCount isn't in devkitPro libogc
+		if (ticks_to_millisecs(diff_ticks(count, gettime())) > 50) {
 			LoadingBar_showBar((float)i / rom_length, txt);
-			count = VIDEO_GetRetraceCount();
+			count = gettime();
 		}
 	} while (i < rom_length);
 	

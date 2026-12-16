@@ -208,21 +208,6 @@ static int checkType(int Control, int type){
 	case WPAD_EXP_CLASSIC:
 		controller_Classic.available[Control] = 1;
 		break;
-	case WPAD_EXP_WIIUPRO:
-		controller_WiiUPro.available[Control] = 1;
-		break;
-	case WPAD_EXP_NES:
-		controller_ExtenmoteNES.available[Control] = 1;
-		break;
-	case WPAD_EXP_SNES:
-		controller_ExtenmoteSNES.available[Control] = 1;
-		break;
-	case WPAD_EXP_N64:
-		controller_ExtenmoteN64.available[Control] = 1;
-		break;
-	case WPAD_EXP_GC:
-		controller_ExtenmoteGC.available[Control] = 1;
-		break;
 	}
 	
 	return expType;
@@ -289,7 +274,8 @@ static void configure(int Control, controller_config_t* config){
 }
 
 static void assign(int p, int v){
-	WPAD_ControlLed(p, WPAD_LED_1 << v);
+	// libogc-rice lit the player's LED here (WPAD_ControlLed): devkitPro libogc has no call
+	// for it, so the Wii Remote keeps the LED it was given when it connected
 }
 
 static void refreshAvailableWM(void);

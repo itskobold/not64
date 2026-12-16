@@ -44,11 +44,6 @@ virtualControllers_t virtualControllers[4];
 controller_t* controller_ts[num_controller_t] =
 #if defined(WII) && !defined(NO_BT)
 	{ &controller_GC,
-	  &controller_ExtenmoteGC,
-	  &controller_ExtenmoteN64,
-	  &controller_ExtenmoteSNES,
-	  &controller_ExtenmoteNES,
-	  &controller_WiiUPro,
 	  &controller_Classic,
 	  &controller_WiimoteNunchuk,
 	  &controller_Wiimote,
@@ -221,17 +216,7 @@ EXPORT void CALL GetKeys(int Control, BUTTONS * Keys )
 	   !virtualControllers[Control].control->available[virtualControllers[Control].number]){
 		switch(padType[Control]){
 		case PADTYPE_WII:
-			if(controller_ExtenmoteGC.available[virtualControllers[Control].number])
-				assign_controller(Control, &controller_ExtenmoteGC, virtualControllers[Control].number);
-			else if(controller_ExtenmoteN64.available[virtualControllers[Control].number])
-				assign_controller(Control, &controller_ExtenmoteN64, virtualControllers[Control].number);
-			else if(controller_ExtenmoteSNES.available[virtualControllers[Control].number])
-				assign_controller(Control, &controller_ExtenmoteSNES, virtualControllers[Control].number);
-			else if(controller_ExtenmoteNES.available[virtualControllers[Control].number])
-				assign_controller(Control, &controller_ExtenmoteNES, virtualControllers[Control].number);
-			else if(controller_WiiUPro.available[virtualControllers[Control].number])
-				assign_controller(Control, &controller_WiiUPro, virtualControllers[Control].number);
-			else if(controller_Classic.available[virtualControllers[Control].number])
+			if(controller_Classic.available[virtualControllers[Control].number])
 				assign_controller(Control, &controller_Classic, virtualControllers[Control].number);
 			else if(controller_WiimoteNunchuk.available[virtualControllers[Control].number])
 				assign_controller(Control, &controller_WiimoteNunchuk, virtualControllers[Control].number);

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-IMAGE_NAME="${NOT64_IMAGE:-not64-toolchain:latest}"
+IMAGE_NAME="${NOT64_IMAGE:-not64-devkitpro:latest}"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 usage() {
@@ -11,6 +11,7 @@ Usage: ./build.sh [--rebuild-image] [command | make-args...]
 Commands:
   wii              Build Not64 for Wii (default)       -> wii64-glN64.dol
   gc               Build Not64 for GameCube            -> cube64-glN64.dol
+                   (needs libogc-rice: not in this image)
   clean            Clean Wii and GameCube build outputs
   shell            Open an interactive shell inside the toolchain container
   --rebuild-image  Rebuild the Docker toolchain image before running
@@ -21,7 +22,7 @@ Examples:
   ./build.sh wii              # Build Wii (wii64-glN64.dol)
   ./build.sh gc               # Build GameCube (cube64-glN64.dol)
   ./build.sh clean            # Clean all object files and outputs
-  ./build.sh shell            # Interactive devkitPPC + libogc-rice shell in /src
+  ./build.sh shell            # Interactive devkitPPC + libogc shell in /src
   ./build.sh --rebuild-image wii
 EOF
 }

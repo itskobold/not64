@@ -116,13 +116,8 @@ void check_menu_buttons(void);
 // List of all the defined controller_t's
 #if defined(WII) && !defined(NO_BT)
 
-#define num_controller_t 9
+#define num_controller_t 4
 extern controller_t controller_GC;
-extern controller_t controller_ExtenmoteGC;
-extern controller_t controller_ExtenmoteN64;
-extern controller_t controller_ExtenmoteSNES;
-extern controller_t controller_ExtenmoteNES;
-extern controller_t controller_WiiUPro;
 extern controller_t controller_Classic;
 extern controller_t controller_WiimoteNunchuk;
 extern controller_t controller_Wiimote;

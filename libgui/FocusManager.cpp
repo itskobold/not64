@@ -122,8 +122,7 @@ void Focus::updateFocus()
 			switch (wpad[i].exp.type)
 			{
 			case WPAD_EXP_CLASSIC:
-			case WPAD_EXP_WIIUPRO:
-				switch (currentButtonsDownWii & 0x3c00000) {
+				switch (currentButtonsDownWii & (WPAD_CLASSIC_BUTTON_LEFT | WPAD_CLASSIC_BUTTON_RIGHT | WPAD_CLASSIC_BUTTON_DOWN | WPAD_CLASSIC_BUTTON_UP)) {
 				case WPAD_CLASSIC_BUTTON_LEFT:
 					focusDirection = DIRECTION_LEFT;
 					break;
@@ -141,48 +140,6 @@ void Focus::updateFocus()
 				}
 				if (currentButtonsDownWii & (WPAD_BUTTON_A | WPAD_CLASSIC_BUTTON_A)) buttonsDown |= ACTION_SELECT;
 				if (currentButtonsDownWii & (WPAD_BUTTON_B | WPAD_CLASSIC_BUTTON_B)) buttonsDown |= ACTION_BACK;
-				break;
-			case WPAD_EXP_NES:
-			case WPAD_EXP_SNES:
-			case WPAD_EXP_N64:
-				switch (currentButtonsDownWii & 0xf0000) {
-				case WPAD_NES_BUTTON_LEFT:
-					focusDirection = DIRECTION_LEFT;
-					break;
-				case WPAD_NES_BUTTON_RIGHT:
-					focusDirection = DIRECTION_RIGHT;
-					break;
-				case WPAD_NES_BUTTON_DOWN:
-					focusDirection = DIRECTION_DOWN;
-					break;
-				case WPAD_NES_BUTTON_UP:
-					focusDirection = DIRECTION_UP;
-					break;
-				default:
-					focusDirection = DIRECTION_NONE;
-				}
-				if (currentButtonsDownWii & (WPAD_BUTTON_A | WPAD_NES_BUTTON_A)) buttonsDown |= ACTION_SELECT;
-				if (currentButtonsDownWii & (WPAD_BUTTON_B | WPAD_NES_BUTTON_B)) buttonsDown |= ACTION_BACK;
-				break;
-			case WPAD_EXP_GC:
-				switch (currentButtonsDownWii & 0xf0000) {
-				case WPAD_GC_BUTTON_LEFT:
-					focusDirection = DIRECTION_LEFT;
-					break;
-				case WPAD_GC_BUTTON_RIGHT:
-					focusDirection = DIRECTION_RIGHT;
-					break;
-				case WPAD_GC_BUTTON_DOWN:
-					focusDirection = DIRECTION_DOWN;
-					break;
-				case WPAD_GC_BUTTON_UP:
-					focusDirection = DIRECTION_UP;
-					break;
-				default:
-					focusDirection = DIRECTION_NONE;
-				}
-				if (currentButtonsDownWii & (WPAD_BUTTON_A | WPAD_GC_BUTTON_A)) buttonsDown |= ACTION_SELECT;
-				if (currentButtonsDownWii & (WPAD_BUTTON_B | WPAD_GC_BUTTON_B)) buttonsDown |= ACTION_BACK;
 				break;
 			default:
 				if (!wpad[i].ir.raw_valid && wpad[i].exp.type == WPAD_EXP_NONE)

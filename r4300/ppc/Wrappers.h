@@ -29,6 +29,11 @@
 #define DYNAREG_FUNC   30
 #define DYNAREG_ZERO   31
 
+/* The recompiled code's scratch register. It was r2, which devkitPro libogc's code (and its
+   interrupt handlers, which can run at any moment) reads its constants through (_SDA2_BASE_):
+   r28 instead, callee-saved and saved around the recompiled code by dyna_run. */
+#define DYNAREG_TEMP   28
+
 #define DYNAOFF_LR     12
 
 #define SDAREL(symbol) ({ short offset; \

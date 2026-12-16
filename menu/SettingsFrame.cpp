@@ -469,7 +469,7 @@ void SettingsFrame::drawChildren(menu::Graphics &gfx)
 			{
 				u16 currentButtonsDownGC = (currentButtonsGC ^ previousButtonsGC[i]) & currentButtonsGC;
 				previousButtonsGC[i] = currentButtonsGC;
-				if (currentButtonsDownGC & PAD_BUTTON_R)
+				if (currentButtonsDownGC & PAD_TRIGGER_R)
 				{
 					//move to next tab
 					if(activeSubmenu < SUBMENU_SAVES) 
@@ -478,7 +478,7 @@ void SettingsFrame::drawChildren(menu::Graphics &gfx)
 						menu::Focus::getInstance().clearPrimaryFocus();
 					}
 				}
-				else if (currentButtonsDownGC & PAD_BUTTON_L)
+				else if (currentButtonsDownGC & PAD_TRIGGER_L)
 				{
 					//move to the previous tab
 					if(activeSubmenu > SUBMENU_GENERAL) 
@@ -497,7 +497,6 @@ void SettingsFrame::drawChildren(menu::Graphics &gfx)
 				switch (wpad[i].exp.type)
 				{
 				case WPAD_EXP_CLASSIC:
-				case WPAD_EXP_WIIUPRO:
 					if (currentButtonsDownWii & (WPAD_CLASSIC_BUTTON_FULL_R | WPAD_CLASSIC_BUTTON_ZR))
 					{
 						//move to next tab
@@ -508,48 +507,6 @@ void SettingsFrame::drawChildren(menu::Graphics &gfx)
 						}
 					}
 					else if (currentButtonsDownWii & (WPAD_CLASSIC_BUTTON_FULL_L | WPAD_CLASSIC_BUTTON_ZL))
-					{
-						//move to the previous tab
-						if(activeSubmenu > SUBMENU_GENERAL) 
-						{
-							activateSubmenu(activeSubmenu-1);
-							menu::Focus::getInstance().clearPrimaryFocus();
-						}
-					}
-					break;
-				case WPAD_EXP_NES:
-				case WPAD_EXP_SNES:
-				case WPAD_EXP_N64:
-					if (currentButtonsDownWii & WPAD_SNES_BUTTON_R)
-					{
-						//move to next tab
-						if(activeSubmenu < SUBMENU_SAVES) 
-						{
-							activateSubmenu(activeSubmenu+1);
-							menu::Focus::getInstance().clearPrimaryFocus();
-						}
-					}
-					else if (currentButtonsDownWii & WPAD_SNES_BUTTON_L)
-					{
-						//move to the previous tab
-						if(activeSubmenu > SUBMENU_GENERAL) 
-						{
-							activateSubmenu(activeSubmenu-1);
-							menu::Focus::getInstance().clearPrimaryFocus();
-						}
-					}
-					break;
-				case WPAD_EXP_GC:
-					if (currentButtonsDownWii & WPAD_GC_BUTTON_R)
-					{
-						//move to next tab
-						if(activeSubmenu < SUBMENU_SAVES) 
-						{
-							activateSubmenu(activeSubmenu+1);
-							menu::Focus::getInstance().clearPrimaryFocus();
-						}
-					}
-					else if (currentButtonsDownWii & WPAD_GC_BUTTON_L)
 					{
 						//move to the previous tab
 						if(activeSubmenu > SUBMENU_GENERAL) 
@@ -776,9 +733,6 @@ void Func_ScreenMode4_3()
 	FRAME_BUTTONS[20].button->setSelected(true);
 	screenMode = SCREENMODE_4x3;
 	gfx_set_window( 0, 0, 640, rmode->efbHeight);
-#ifdef HW_RVL
-	VIDEO_SetAspectRatio(VI_DISPLAY_BOTH, VI_ASPECT_3_4);
-#endif
 }
 
 void Func_ScreenMode16_9()
@@ -788,9 +742,6 @@ void Func_ScreenMode16_9()
 	FRAME_BUTTONS[21].button->setSelected(true);
 	screenMode = SCREENMODE_16x9;
 	gfx_set_window( 0, 0, 640, rmode->efbHeight);
-#ifdef HW_RVL
-	VIDEO_SetAspectRatio(VI_DISPLAY_BOTH, VI_ASPECT_1_1);
-#endif
 }
 
 void Func_ScreenForce16_9()
@@ -800,9 +751,6 @@ void Func_ScreenForce16_9()
 	FRAME_BUTTONS[22].button->setSelected(true);
 	screenMode = SCREENMODE_16x9_PILLARBOX;
 	gfx_set_window( 80, 0, 480, rmode->efbHeight);
-#ifdef HW_RVL
-	VIDEO_SetAspectRatio(VI_DISPLAY_BOTH, VI_ASPECT_1_1);
-#endif
 }
 
 void Func_CpuFramebufferOn()
@@ -885,36 +833,6 @@ void Func_SaveButtonsSD()
 			num_written++;
 		}
 #ifdef HW_RVL
-		f = fopen( "sd:/not64/controlD.cfg", "wb" );  //attempt to open file
-		if(f) {
-			save_configurations(f, &controller_ExtenmoteGC);		//write out GC controller mappings
-			fclose(f);
-			num_written++;
-		}
-		f = fopen( "sd:/not64/controlU.cfg", "wb" );  //attempt to open file
-		if(f) {
-			save_configurations(f, &controller_ExtenmoteN64);		//write out N64 controller mappings
-			fclose(f);
-			num_written++;
-		}
-		f = fopen( "sd:/not64/controlS.cfg", "wb" );  //attempt to open file
-		if(f) {
-			save_configurations(f, &controller_ExtenmoteSNES);		//write out SNES controller mappings
-			fclose(f);
-			num_written++;
-		}
-		f = fopen( "sd:/not64/controlF.cfg", "wb" );  //attempt to open file
-		if(f) {
-			save_configurations(f, &controller_ExtenmoteNES);		//write out NES controller mappings
-			fclose(f);
-			num_written++;
-		}
-		f = fopen( "sd:/not64/controlP.cfg", "wb" );  //attempt to open file
-		if(f) {
-			save_configurations(f, &controller_WiiUPro);			//write out WiiU Pro controller mappings
-			fclose(f);
-			num_written++;
-		}
 		f = fopen( "sd:/not64/controlC.cfg", "wb" );  //attempt to open file
 		if(f) {
 			save_configurations(f, &controller_Classic);			//write out Classic controller mappings
@@ -955,36 +873,6 @@ void Func_SaveButtonsFAT()
 			num_written++;
 		}
 #ifdef HW_RVL
-		f = fopen( "fat:/not64/controlD.cfg", "wb" );  //attempt to open file
-		if(f) {
-			save_configurations(f, &controller_ExtenmoteGC);		//write out GC controller mappings
-			fclose(f);
-			num_written++;
-		}
-		f = fopen( "fat:/not64/controlU.cfg", "wb" );  //attempt to open file
-		if(f) {
-			save_configurations(f, &controller_ExtenmoteN64);		//write out N64 controller mappings
-			fclose(f);
-			num_written++;
-		}
-		f = fopen( "fat:/not64/controlS.cfg", "wb" );  //attempt to open file
-		if(f) {
-			save_configurations(f, &controller_ExtenmoteSNES);		//write out SNES controller mappings
-			fclose(f);
-			num_written++;
-		}
-		f = fopen( "fat:/not64/controlF.cfg", "wb" );  //attempt to open file
-		if(f) {
-			save_configurations(f, &controller_ExtenmoteNES);		//write out NES controller mappings
-			fclose(f);
-			num_written++;
-		}
-		f = fopen( "fat:/not64/controlP.cfg", "wb" );  //attempt to open file
-		if(f) {
-			save_configurations(f, &controller_WiiUPro);			//write out WiiU Pro controller mappings
-			fclose(f);
-			num_written++;
-		}
 		f = fopen( "fat:/not64/controlC.cfg", "wb" );  //attempt to open file
 		if(f) {
 			save_configurations(f, &controller_Classic);			//write out Classic controller mappings
