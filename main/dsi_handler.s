@@ -2,9 +2,12 @@
 
 /* The DSI handler of the virtual memory (wii_vm.c), for devkitPro libogc. Its exception entry
    (exceptionhandler_start) builds the frame below the stack pointer without lowering it, and
-   saves only r0-r5, CR, LR, CTR, XER, MSR, DAR, SRR0 and SRR1, with the FPU off: the rest is
-   done here, as its default_exceptionhandler does. (libogc-rice saved r0-r12, lowered the stack
-   pointer and turned the FPU on before calling it.) */
+   saves only r0-r5, CR, LR, CTR, XER, MSR, DAR, SRR0 and SRR1, with MSR_FP=0 and MSR_RI=0.
+   devkitPro libogc uses lazy FPU context switching (_cpu_context_switch clears MSR_FP) and
+   treats any exception taken with MSR_RI=0 as fatal. vm_dsi_handler and its callees (ISFS,
+   LWP mutexes, DCZeroRange) are integer-only, so we leave MSR_FP=0, set MSR_RI=1 around
+   vm_dsi_handler, and clear MSR_FP in the restored SRR1 so the faulting thread cleanly
+   re-acquires FPU ownership via fpu_exceptionhandler if vm_dsi_handler context-switched. */
 
 	.section	.text.dsi_exceptionhandler,"ax",@progbits
 	.globl	dsi_exceptionhandler
@@ -18,44 +21,15 @@ dsi_exceptionhandler:
 	stw		r11,GPR11_OFFSET(sp)
 	stw		r12,GPR12_OFFSET(sp)
 
-	// the FPU on: the C code may use the volatile FPRs, which are saved (paired singles too)
-	mfmsr	r3
-	ori		r3,r3,MSR_FP
-	mtmsr	r3
-	isync
-	psq_st	fr0,PSR0_OFFSET(sp),0,0
-	stfd	fr0,FPR0_OFFSET(sp)
-	psq_st	fr1,PSR1_OFFSET(sp),0,0
-	stfd	fr1,FPR1_OFFSET(sp)
-	psq_st	fr2,PSR2_OFFSET(sp),0,0
-	stfd	fr2,FPR2_OFFSET(sp)
-	psq_st	fr3,PSR3_OFFSET(sp),0,0
-	stfd	fr3,FPR3_OFFSET(sp)
-	psq_st	fr4,PSR4_OFFSET(sp),0,0
-	stfd	fr4,FPR4_OFFSET(sp)
-	psq_st	fr5,PSR5_OFFSET(sp),0,0
-	stfd	fr5,FPR5_OFFSET(sp)
-	psq_st	fr6,PSR6_OFFSET(sp),0,0
-	stfd	fr6,FPR6_OFFSET(sp)
-	psq_st	fr7,PSR7_OFFSET(sp),0,0
-	stfd	fr7,FPR7_OFFSET(sp)
-	psq_st	fr8,PSR8_OFFSET(sp),0,0
-	stfd	fr8,FPR8_OFFSET(sp)
-	psq_st	fr9,PSR9_OFFSET(sp),0,0
-	stfd	fr9,FPR9_OFFSET(sp)
-	psq_st	fr10,PSR10_OFFSET(sp),0,0
-	stfd	fr10,FPR10_OFFSET(sp)
-	psq_st	fr11,PSR11_OFFSET(sp),0,0
-	stfd	fr11,FPR11_OFFSET(sp)
-	psq_st	fr12,PSR12_OFFSET(sp),0,0
-	stfd	fr12,FPR12_OFFSET(sp)
-	psq_st	fr13,PSR13_OFFSET(sp),0,0
-	stfd	fr13,FPR13_OFFSET(sp)
-	mffs	fr0
-	stfd	fr0,FPSCR_OFFSET(sp)
-
 	mfdsisr	r3
 	mfdar	r4
+
+	// SRR0/SRR1 are saved on the stack: mark recoverable before calling C code
+	mfmsr	r0
+	ori		r0,r0,MSR_RI
+	mtmsr	r0
+	isync
+
 	bl		vm_dsi_handler
 	cmpwi	r3,0
 	bne		1f
@@ -81,36 +55,13 @@ dsi_exceptionhandler:
 	addi	r3,sp,0x08
 	b		c_default_exceptionhandler
 
-1:	lfd		fr0,FPSCR_OFFSET(sp)
-	mtfsf	0xFF,fr0
-	psq_l	fr13,PSR13_OFFSET(sp),0,0
-	lfd		fr13,FPR13_OFFSET(sp)
-	psq_l	fr12,PSR12_OFFSET(sp),0,0
-	lfd		fr12,FPR12_OFFSET(sp)
-	psq_l	fr11,PSR11_OFFSET(sp),0,0
-	lfd		fr11,FPR11_OFFSET(sp)
-	psq_l	fr10,PSR10_OFFSET(sp),0,0
-	lfd		fr10,FPR10_OFFSET(sp)
-	psq_l	fr9,PSR9_OFFSET(sp),0,0
-	lfd		fr9,FPR9_OFFSET(sp)
-	psq_l	fr8,PSR8_OFFSET(sp),0,0
-	lfd		fr8,FPR8_OFFSET(sp)
-	psq_l	fr7,PSR7_OFFSET(sp),0,0
-	lfd		fr7,FPR7_OFFSET(sp)
-	psq_l	fr6,PSR6_OFFSET(sp),0,0
-	lfd		fr6,FPR6_OFFSET(sp)
-	psq_l	fr5,PSR5_OFFSET(sp),0,0
-	lfd		fr5,FPR5_OFFSET(sp)
-	psq_l	fr4,PSR4_OFFSET(sp),0,0
-	lfd		fr4,FPR4_OFFSET(sp)
-	psq_l	fr3,PSR3_OFFSET(sp),0,0
-	lfd		fr3,FPR3_OFFSET(sp)
-	psq_l	fr2,PSR2_OFFSET(sp),0,0
-	lfd		fr2,FPR2_OFFSET(sp)
-	psq_l	fr1,PSR1_OFFSET(sp),0,0
-	lfd		fr1,FPR1_OFFSET(sp)
-	psq_l	fr0,PSR0_OFFSET(sp),0,0
-	lfd		fr0,FPR0_OFFSET(sp)
+1:	// disable EE and RI before restoring SRR0/SRR1
+	mfmsr	r0
+	rlwinm	r0,r0,0,17,15
+	rlwinm	r0,r0,0,31,29
+	mtmsr	r0
+	isync
+
 	lwz		r0,CR_OFFSET(sp)
 	mtcr	r0
 	lwz		r0,LR_OFFSET(sp)
@@ -122,6 +73,7 @@ dsi_exceptionhandler:
 	lwz		r0,SRR0_OFFSET(sp)
 	mtsrr0	r0
 	lwz		r0,SRR1_OFFSET(sp)
+	rlwinm	r0,r0,0,19,17
 	mtsrr1	r0
 	lwz		r12,GPR12_OFFSET(sp)
 	lwz		r11,GPR11_OFFSET(sp)
