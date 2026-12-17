@@ -115,7 +115,7 @@ fileBrowser_file saveDir_libfat_Default =
 	 };
 	 
 fileBrowser_file saveDir_libfat =
-	{ "fat:/N64/saves",	// the USB drive: named for the console, like the other emulators'
+	{ "fat:/WII SAVES/N64/saves",	// the USB drive: named for the console, in WII SAVES with the loader's other saves
 	  0,
 	  0,
 	  0,
@@ -371,8 +371,9 @@ int fileBrowser_libfat_init(fileBrowser_file* f){
     else
       res = 1;
     if(res) {
-      mkdir("fat:/N64", 0755);
-      mkdir("fat:/N64/saves", 0755); // saves and save states: fopen doesn't make folders
+      mkdir("fat:/WII SAVES", 0755);
+      mkdir("fat:/WII SAVES/N64", 0755);
+      mkdir("fat:/WII SAVES/N64/saves", 0755); // saves and save states: fopen doesn't make folders
     }
   }
 #else
@@ -424,8 +425,9 @@ int fileBrowser_libfat_init(fileBrowser_file* f){
     else
       res = 1;
     if(res) {
-      mkdir("fat:/N64", 0755);
-      mkdir("fat:/N64/saves", 0755); // saves and save states: fopen doesn't make folders
+      mkdir("fat:/WII SAVES", 0755);
+      mkdir("fat:/WII SAVES/N64", 0755);
+      mkdir("fat:/WII SAVES/N64/saves", 0755); // saves and save states: fopen doesn't make folders
     }
   }
 #endif
