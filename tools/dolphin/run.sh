@@ -12,14 +12,20 @@
 # Environment:
 #   DOLPHIN             the Dolphin binary (default: the macOS app)
 #   NOT64_DOLPHIN_DIR   work folder (default: .dolphin in the repo root)
+#   OVERCLOCK           Dolphin's CPU clock multiplier (default 4.0). Use 1.0
+#                       to measure speed at a real Wii's clock
+#   DUMP_FRAMES         0 to skip dumping frames (default 1)
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DOLPHIN="${DOLPHIN:-/Applications/Dolphin.app/Contents/MacOS/Dolphin}"
 WORK="${NOT64_DOLPHIN_DIR:-$REPO_ROOT/.dolphin}"
 DOL="$REPO_ROOT/wii64-glN64.dol"
+OVERCLOCK="${OVERCLOCK:-4.0}"
+DUMP_FRAMES="${DUMP_FRAMES:-1}"
+if [[ "$DUMP_FRAMES" == 1 ]]; then DUMP=True; else DUMP=False; fi
 
-usage() { sed -n '2,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 while getopts "d:h" opt; do
 	case "$opt" in
@@ -105,8 +111,8 @@ rm -rf "$USER_DIR/Dump" "$USER_DIR/Logs"
 # MMU on: games that use the TLB (GoldenEye) need it. The 4x overclock lets
 #   the emulator run at full speed while every frame is dumped
 "$DOLPHIN" -u "$USER_DIR" -b -e "$DOL" \
-	-C Dolphin.Movie.DumpFrames=True -C Dolphin.Movie.DumpFramesSilent=True \
-	-C Dolphin.Core.OverclockEnable=True -C Dolphin.Core.Overclock=4.0 \
+	-C Dolphin.Movie.DumpFrames=$DUMP -C Dolphin.Movie.DumpFramesSilent=True \
+	-C Dolphin.Core.OverclockEnable=True -C Dolphin.Core.Overclock=$OVERCLOCK \
 	-C Dolphin.Core.MMU=True \
 	-C "Dolphin.DSP.Backend=No Audio Output" -C Dolphin.DSP.Volume=0 \
 	> "$WORK/dolphin-out.txt" 2>&1 &
