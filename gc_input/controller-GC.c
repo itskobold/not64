@@ -85,11 +85,9 @@ static button_t analog_sources[] = {
 	{ 2, BUTTON_AS_ANALOG,   "D-Pad" },
 };
 
+// The menu opens only by holding Start + Z: no other combo to pick
 static button_t menu_combos[] = {
-	{ 0, PAD_BUTTON_X|PAD_BUTTON_Y,     "X+Y" },
-	{ 1, PAD_BUTTON_START|PAD_BUTTON_X, "Start+X" },
-	{ 2, PAD_BUTTON_START|PAD_BUTTON_Y, "Start+Y" },
-	{ 3, PAD_BUTTON_START|GC_BUTTON_Z,  "Start+Z" },
+	{ 0, 0, "Hold Start+Z" },
 };
 
 static unsigned int getButtons(int Control){
@@ -109,27 +107,91 @@ static unsigned int getButtons(int Control){
 	return b;
 }
 
-// Holding Start+Z for MENU_HOLD_MS opens the menu
-static u64  startHeldSince[4]; // 0: Start+Z isn't held
-static char startHoldUsed[4];  // this hold already opened the menu
+// Hold Start + Z for MENU_HOLD_MS to open the menu (Wii Remotes, Classic
+// Controllers and a DS4 use Home / PS). Start and Z are held back for a short
+// window when pressed; pressed together within it, the game sees neither while
+// they are held, so opening the menu never presses them in the game. Alone,
+// each reaches the game once the window is over, or as a short tap if it was
+// let go within it.
+#define HOLDBACK_MS 100
+#define TAP_MS      50 // a tap let go inside the window still reaches the game for this long
 
-static int startHoldOpensMenu(int Control, unsigned int b)
+typedef struct {
+	char held[2];
+	u64  pressedAt[2];
+	char tap[2];
+	u64  tapAt[2];
+	char together;
+	char bothHeld;
+	u64  bothSince;
+	char menuFired;
+} combo_t;
+
+static combo_t combo[4];
+
+static inline u32 msSince(u64 then, u64 now)
 {
-	if((b & (PAD_BUTTON_START|GC_BUTTON_Z)) != (PAD_BUTTON_START|GC_BUTTON_Z)){
-		startHeldSince[Control] = 0;
-		startHoldUsed[Control] = 0;
-		return 0;
-	}
-	if(startHoldUsed[Control]) return 0; // wait for them to be let go
+	return ticks_to_millisecs(diff_ticks(then, now));
+}
+
+// Returns Start / Z (PAD_BUTTON_START, PAD_TRIGGER_Z) as the game may see them,
+// and sets *menu on the read the MENU_HOLD_MS hold completes
+static unsigned int filterStartZ(int Control, unsigned int b, int* menu)
+{
+	static const unsigned int bit[2] = { PAD_BUTTON_START, PAD_TRIGGER_Z };
+	combo_t* c = &combo[Control];
 	u64 now = gettime();
-	if(!startHeldSince[Control]){
-		startHeldSince[Control] = now ? now : 1;
-		return 0;
+	unsigned int out = 0;
+	int k;
+
+	for(k=0; k<2; ++k){
+		int down = (b & bit[k]) != 0;
+		if(down && !c->held[k]){
+			c->held[k] = 1;
+			c->pressedAt[k] = now;
+			// the other one still inside its window: pressed together
+			if(c->held[1-k] && msSince(c->pressedAt[1-k], now) < HOLDBACK_MS)
+				c->together = 1;
+		} else if(!down && c->held[k]){
+			c->held[k] = 0;
+			// let go within the window, alone: a tap
+			if(!c->together && msSince(c->pressedAt[k], now) < HOLDBACK_MS){
+				c->tap[k] = 1;
+				c->tapAt[k] = now;
+			}
+		}
 	}
-	if(ticks_to_millisecs(diff_ticks(startHeldSince[Control], now)) < MENU_HOLD_MS)
-		return 0;
-	startHoldUsed[Control] = 1;
-	return 1;
+
+	// the menu: both held for MENU_HOLD_MS, once per hold
+	if(c->held[0] && c->held[1]){
+		if(!c->bothHeld){
+			c->bothHeld = 1;
+			c->bothSince = now;
+		} else if(!c->menuFired && msSince(c->bothSince, now) >= MENU_HOLD_MS){
+			c->menuFired = 1;
+			c->together = 1;
+			*menu = 1;
+		}
+	} else {
+		c->bothHeld = 0;
+		c->menuFired = 0;
+	}
+	if(!c->held[0] && !c->held[1])
+		c->together = 0;
+
+	for(k=0; k<2; ++k){
+		int on = 0;
+		if(c->held[k]){
+			c->tap[k] = 0;
+			on = !c->together && msSince(c->pressedAt[k], now) >= HOLDBACK_MS;
+		} else if(c->tap[k]){
+			if(msSince(c->tapAt[k], now) < TAP_MS) on = 1;
+			else c->tap[k] = 0;
+		}
+		if(on)
+			out |= bit[k];
+	}
+	return out;
 }
 
 static int available(int Control) {
@@ -154,6 +216,9 @@ static int _GetKeys(int Control, BUTTONS * Keys, controller_config_t* config)
 		return 0;
 
 	unsigned int b = getButtons(Control);
+	// Start and Z (N64 Start and L) as the game sees them, held back
+	int menu = 0;
+	b = (b & ~(PAD_BUTTON_START|GC_BUTTON_Z)) | filterStartZ(Control, b, &menu);
 	inline int isHeld(button_tp button){
 		return (b & button->mask) == button->mask;
 	}
@@ -195,9 +260,8 @@ static int _GetKeys(int Control, BUTTONS * Keys, controller_config_t* config)
 	if(config->inverted & 2) c->X_AXIS = -c->X_AXIS;
 	if(config->inverted & 1) c->Y_AXIS = -c->Y_AXIS;
 
-	// Return whether the exit button(s) are pressed, or Start+Z has been held
-	if(startHoldOpensMenu(Control, b)) return 1;
-	return isHeld(config->exit);
+	// Return 1 when Start + Z has been held for MENU_HOLD_MS: the only way in
+	return menu;
 }
 
 static void pause(int Control){
@@ -253,7 +317,7 @@ controller_t controller_GC =
 	    .CR       = &buttons[15], // C-Stick Right
 	    .CD       = &buttons[16], // C-Stick Down
 	    .analog   = &analog_sources[0],
-	    .exit     = &menu_combos[0],
+	    .exit     = &menu_combos[0], // Hold Start+Z
 	    .inverted = 0,
 	  }
 	 };

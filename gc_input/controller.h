@@ -136,6 +136,10 @@ void assign_controller(int whichVirtual, controller_t*, int whichPhysical);
 void unassign_controller(int whichVirtual);
 
 int load_configurations(FILE*, controller_t*);
+// The mappings in use, kept between starts: read at startup when Load Button Slot is
+// "Last used", written when the button mapping screen is left
+void load_controls_in_use(const char* path);
+void save_controls_in_use(void);
 void save_configurations(FILE*, controller_t*);
 
 #endif

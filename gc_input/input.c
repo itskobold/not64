@@ -523,8 +523,10 @@ void check_menu_buttons(void){
 	}
 }
 
-int load_configurations(FILE* f, controller_t* controller){
-	int i,j;
+// Reads the four mappings save_mappings() wrote into out; 0 (out untouched) if the
+// file is short, for another controller or another version
+static int read_mappings(FILE* f, controller_t* controller, controller_config_t* out){
+	int i;
 	char magic[4] = { 
 		'W', 64, controller->identifier, CONTROLLER_CONFIG_VERSION
 	};
@@ -586,7 +588,14 @@ int load_configurations(FILE* f, controller_t* controller){
 
 	if(!ok)
 		return 0;
-	memcpy(controller->config_slot, slots, sizeof(slots));
+	memcpy(out, slots, sizeof(slots));
+	return 1;
+}
+
+int load_configurations(FILE* f, controller_t* controller){
+	int j;
+	if(!read_mappings(f, controller, controller->config_slot))
+		return 0;
 
 	if (loadButtonSlot != LOADBUTTON_DEFAULT)
 		for(j=0; j<4; ++j)
@@ -597,7 +606,7 @@ int load_configurations(FILE* f, controller_t* controller){
 	return 1;
 }
 
-void save_configurations(FILE* f, controller_t* controller){
+static void save_mappings(FILE* f, controller_t* controller, controller_config_t* slots){
 	int i;
 	char magic[4] = { 
 		'W', 64, controller->identifier, CONTROLLER_CONFIG_VERSION
@@ -605,26 +614,57 @@ void save_configurations(FILE* f, controller_t* controller){
 	fwrite(magic, 1, 4, f);
 	
 	for(i=0; i<4; ++i){
-		fwrite(&controller->config_slot[i].DL->index, 4, 1, f);
-		fwrite(&controller->config_slot[i].DR->index, 4, 1, f);
-		fwrite(&controller->config_slot[i].DU->index, 4, 1, f);
-		fwrite(&controller->config_slot[i].DD->index, 4, 1, f);
+		fwrite(&slots[i].DL->index, 4, 1, f);
+		fwrite(&slots[i].DR->index, 4, 1, f);
+		fwrite(&slots[i].DU->index, 4, 1, f);
+		fwrite(&slots[i].DD->index, 4, 1, f);
 		
-		fwrite(&controller->config_slot[i].A->index, 4, 1, f);
-		fwrite(&controller->config_slot[i].B->index, 4, 1, f);
-		fwrite(&controller->config_slot[i].START->index, 4, 1, f);
+		fwrite(&slots[i].A->index, 4, 1, f);
+		fwrite(&slots[i].B->index, 4, 1, f);
+		fwrite(&slots[i].START->index, 4, 1, f);
 		
-		fwrite(&controller->config_slot[i].L->index, 4, 1, f);
-		fwrite(&controller->config_slot[i].R->index, 4, 1, f);
-		fwrite(&controller->config_slot[i].Z->index, 4, 1, f);
+		fwrite(&slots[i].L->index, 4, 1, f);
+		fwrite(&slots[i].R->index, 4, 1, f);
+		fwrite(&slots[i].Z->index, 4, 1, f);
 		
-		fwrite(&controller->config_slot[i].CL->index, 4, 1, f);
-		fwrite(&controller->config_slot[i].CR->index, 4, 1, f);
-		fwrite(&controller->config_slot[i].CU->index, 4, 1, f);
-		fwrite(&controller->config_slot[i].CD->index, 4, 1, f);
+		fwrite(&slots[i].CL->index, 4, 1, f);
+		fwrite(&slots[i].CR->index, 4, 1, f);
+		fwrite(&slots[i].CU->index, 4, 1, f);
+		fwrite(&slots[i].CD->index, 4, 1, f);
 		
-		fwrite(&controller->config_slot[i].analog->index, 4, 1, f);
-		fwrite(&controller->config_slot[i].exit->index, 4, 1, f);
-		fwrite(&controller->config_slot[i].inverted, 4, 1, f);
+		fwrite(&slots[i].analog->index, 4, 1, f);
+		fwrite(&slots[i].exit->index, 4, 1, f);
+		fwrite(&slots[i].inverted, 4, 1, f);
 	}
+}
+
+void save_configurations(FILE* f, controller_t* controller){
+	save_mappings(f, controller, controller->config_slot);
+}
+
+// The mappings in use, kept between starts (Load Button Slot "Last used"): every
+// controller type's four, one after another, in controller_ts order
+static const char* controls_in_use_path = "sd:/not64/controls.cfg";
+
+void load_controls_in_use(const char* path){
+	int i;
+	controls_in_use_path = path;
+	FILE* f = fopen(path, "rb");
+	if(!f) return;
+	for(i=0; i<num_controller_t; ++i){
+		controller_config_t in_use[4];
+		if(!read_mappings(f, controller_ts[i], in_use))
+			break; // the rest keep their defaults
+		memcpy(controller_ts[i]->config, in_use, sizeof(in_use));
+	}
+	fclose(f);
+}
+
+void save_controls_in_use(void){
+	int i;
+	FILE* f = fopen(controls_in_use_path, "wb");
+	if(!f) return;
+	for(i=0; i<num_controller_t; ++i)
+		save_mappings(f, controller_ts[i], controller_ts[i]->config);
+	fclose(f);
 }

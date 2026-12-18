@@ -364,6 +364,9 @@ int main(int argc, char* argv[]){
 				fclose(f);
 			}
 #endif //HW_RVL
+			// Load Button Slot "Last used" (the default): the mappings in use when it last ran
+			if(loadButtonSlot == LOADBUTTON_DEFAULT)
+				load_controls_in_use("fat:/not64/controls.cfg");
 		} else
 			readArgs(argc, argv);
 	}
@@ -410,6 +413,8 @@ int main(int argc, char* argv[]){
 				fclose(f);
 			}
 #endif //HW_RVL
+			if(loadButtonSlot == LOADBUTTON_DEFAULT)
+				load_controls_in_use("sd:/not64/controls.cfg");
 		} else
 			readArgs(argc, argv);
 	}
