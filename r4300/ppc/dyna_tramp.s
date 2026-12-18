@@ -1,6 +1,6 @@
 /* Wii64 - dyna_tramp.s
  *
- * Called by recompiled code (bl, with r3 = the MIPS address and r4 = the size of a store to
+ * Called by recompiled code (bl, with r3 = the MIPS address and r28 = the size of a store to
  * a constant address that may hold recompiled code) to free that code without disturbing
  * the register cache: unlike a plain C call, every volatile register the cache may hold
  * (r3-r12, f1-f13) and the CR survive. The caller restores its own LR from 12(r1).
@@ -38,6 +38,8 @@ dyna_invalidate_saveall:
 	stfd	12,144(1)
 	stfd	13,152(1)
 
+	/* The size: r4 can't carry it in, it may hold a cached MIPS register */
+	mr		4,28
 	bl		invalidate_range
 
 	lfd		13,152(1)

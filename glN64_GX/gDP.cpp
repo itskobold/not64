@@ -13,6 +13,7 @@
 #include <gccore.h>
 #include <string.h>
 #include <stdio.h>
+#include <math.h>
 #include "../gui/DEBUG.h"
 #endif // __GX__
 
@@ -768,6 +769,20 @@ void gDPLoadBlock( u32 tile, u32 uls, u32 ult, u32 lrs, u32 dxt )
 			src += line;
 			dest += line;
 		}
+
+		// The block rarely ends on a whole line: the RDP loads the rest too.
+		//   GoldenEye's gun barrel rows are 440 bytes in 432-byte lines:
+		//   without this, their last 8 texels kept stale TMEM (a grey line)
+		u32 rest = ((bytes - height * bpl) + 7) >> 3;
+		if (rest && ((address + height * bpl + (rest << 3)) <= RDRAMSize))
+		{
+#ifndef _BIG_ENDIAN
+			UnswapCopy( src, dest, rest << 3 );
+#else // !_BIG_ENDIAN
+			memcpy( dest, src, rest << 3 );
+#endif // _BIG_ENDIAN
+			if (height & 1) Interleave( dest, rest );
+		}
 	}
 	else
 #ifndef _BIG_ENDIAN
@@ -930,6 +945,15 @@ void gDPTextureRectangle( f32 ulx, f32 uly, f32 lrx, f32 lry, s32 tile, f32 s, f
 		dsdx = 1.0f;
 		lrx += 1.0f;
 		lry += 1.0f;
+	}
+	else
+	{
+		// The RDP fills every pixel a rectangle reaches into: one that ends
+		//   partway into a scanline still fills it. GoldenEye draws its gun
+		//   barrel a line at a time, with lry = y + 0.75: scaled up as is,
+		//   the lines would leave black rows between them
+		lrx = ceilf( lrx );
+		lry = ceilf( lry );
 	}
 
 	gSP.textureTile[0] = &gDP.tiles[tile];

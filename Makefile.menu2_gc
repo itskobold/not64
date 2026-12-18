@@ -11,7 +11,7 @@ AS		=powerpc-eabi-as
 # semantics (NaN, infinities, signed zeros) that the COP1 emulation and the
 # renderer's clipping rely on. It is enabled only for code where they can't
 # matter (FAST_MATH_OBJS, below).
-COMMON_FLAGS = -pipe -O3 -fno-math-errno -Wall -Wno-multichar -mogc -mcpu=750 -meabi -msdata=data -mhard-float -flto=auto \
+COMMON_FLAGS = -pipe -O3 -fno-math-errno -MMD -MP -Wall -Wno-multichar -mogc -mcpu=750 -meabi -msdata=data -mhard-float -flto=auto \
 	  -DGEKKO -DNGC -DRELEASE -DMENU_V2 -DGLN64_GX \
 	  -DUSE_TLB_CACHE -DARAM_BLOCKCACHE -DARAM_TLBCACHE \
 	  -DPPC_DYNAREC -DUSE_RECOMP_CACHE -DFASTMEM -DNDEBUG \
@@ -301,5 +301,10 @@ install:
 	cp -rv doc "$(SHARE)"
 	
 clean:
-	find . -name '*.o' -print0 | xargs -0r rm -f
+	find . \( -name '*.o' -o -name '*.d' \) -print0 | xargs -0r rm -f
 	rm -f cube64-glN64.elf cube64-glN64.dol cube64-glN64.elf.map
+
+# Rebuild an object when a header it includes changes (-MMD -MP write a .d
+#   file next to each object): without this, a changed struct or #define
+#   leaves objects compiled against the old one
+-include $(wildcard *.d */*.d */*/*.d)

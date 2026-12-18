@@ -1685,16 +1685,18 @@ void OGL_DrawTexturedRect( float ulx, float uly, float lrx, float lry, float uls
 
 	if (combiner.usesT0 && cache.current[0]->GXtexture != NULL) 
 	{
-		if (cache.enable2xSaI && !cache.current[0]->frameBufferTexture)
-			GX_InitTexObj(&cache.current[0]->GXtex, cache.current[0]->GXtexture, (u16) cache.current[0]->realWidth << 1, 
-				(u16) cache.current[0]->realHeight << 1, cache.current[0]->GXtexfmt, 
-				(cache.current[0]->clampS || OGL.GXforceClampS0) ? GX_CLAMP : GX_REPEAT, 
-				(cache.current[0]->clampT || OGL.GXforceClampT0) ? GX_CLAMP : GX_REPEAT, GX_FALSE); 
-		else
-			GX_InitTexObj(&cache.current[0]->GXtex, cache.current[0]->GXtexture, (u16) cache.current[0]->realWidth, 
-				(u16) cache.current[0]->realHeight, cache.current[0]->GXtexfmt, 
-				(cache.current[0]->clampS || OGL.GXforceClampS0) ? GX_CLAMP : GX_REPEAT, 
-				(cache.current[0]->clampT || OGL.GXforceClampT0) ? GX_CLAMP : GX_REPEAT, GX_FALSE); 
+		{
+			u32 w = cache.current[0]->realWidth, h = cache.current[0]->realHeight;
+			if (cache.enable2xSaI && !cache.current[0]->frameBufferTexture)
+			{
+				w <<= 1;
+				h <<= 1;
+			}
+			GX_InitTexObj(&cache.current[0]->GXtex, cache.current[0]->GXtexture, (u16) w, (u16) h,
+				cache.current[0]->GXtexfmt,
+				TextureCache_GXWrap( cache.current[0]->clampS || OGL.GXforceClampS0, w ),
+				TextureCache_GXWrap( cache.current[0]->clampT || OGL.GXforceClampT0, h ), GX_FALSE);
+		}
 		if (cache.current[0]->frameBufferTexture || OGL.GXuseMinMagNearest)
 			GX_InitTexObjLOD(&cache.current[0]->GXtex, GX_NEAR, GX_NEAR, 0.0f, 0.0f, 0.0f, GX_FALSE, GX_FALSE, GX_ANISO_1);
 		else
@@ -1704,16 +1706,18 @@ void OGL_DrawTexturedRect( float ulx, float uly, float lrx, float lry, float uls
 
 	if (combiner.usesT1 && OGL.ARB_multitexture && cache.current[1]->GXtexture != NULL)
 	{
-		if (cache.enable2xSaI && !cache.current[1]->frameBufferTexture)
-			GX_InitTexObj(&cache.current[1]->GXtex, cache.current[1]->GXtexture, (u16) cache.current[1]->realWidth << 1, 
-				(u16) cache.current[1]->realHeight << 1, cache.current[1]->GXtexfmt, 
-				(cache.current[1]->clampS || OGL.GXforceClampS1) ? GX_CLAMP : GX_REPEAT, 
-				(cache.current[1]->clampT || OGL.GXforceClampT1) ? GX_CLAMP : GX_REPEAT, GX_FALSE); 
-		else
-			GX_InitTexObj(&cache.current[1]->GXtex, cache.current[1]->GXtexture, (u16) cache.current[1]->realWidth, 
-				(u16) cache.current[1]->realHeight, cache.current[1]->GXtexfmt, 
-				(cache.current[1]->clampS || OGL.GXforceClampS1) ? GX_CLAMP : GX_REPEAT, 
-				(cache.current[1]->clampT || OGL.GXforceClampT1) ? GX_CLAMP : GX_REPEAT, GX_FALSE); 
+		{
+			u32 w = cache.current[1]->realWidth, h = cache.current[1]->realHeight;
+			if (cache.enable2xSaI && !cache.current[1]->frameBufferTexture)
+			{
+				w <<= 1;
+				h <<= 1;
+			}
+			GX_InitTexObj(&cache.current[1]->GXtex, cache.current[1]->GXtexture, (u16) w, (u16) h,
+				cache.current[1]->GXtexfmt,
+				TextureCache_GXWrap( cache.current[1]->clampS || OGL.GXforceClampS1, w ),
+				TextureCache_GXWrap( cache.current[1]->clampT || OGL.GXforceClampT1, h ), GX_FALSE);
+		}
 		if (cache.current[1]->frameBufferTexture || OGL.GXuseMinMagNearest)
 			GX_InitTexObjLOD(&cache.current[1]->GXtex, GX_NEAR, GX_NEAR, 0.0f, 0.0f, 0.0f, GX_FALSE, GX_FALSE, GX_ANISO_1);
 		else

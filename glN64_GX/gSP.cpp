@@ -141,6 +141,19 @@ void gSPCombineMatrices()
 #endif //__GX__
 }
 
+#ifdef __GX__
+// guVecNormalize divides by the length: a zero vector (an unused light's
+//   direction, a degenerate normal) would come out NaN, and the NaN would
+//   spread to the vertex colors and texture coordinates. Leave it zero
+static inline void gSPNormalize( f32 *v )
+{
+	if ((v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) > 0.0f)
+		guVecNormalize( (guVector*) v );
+	else
+		v[0] = v[1] = v[2] = 0.0f;
+}
+#endif // __GX__
+
 void gSPProcessVertex( u32 v )
 {
 	f32 intensity;
@@ -182,7 +195,7 @@ void gSPProcessVertex( u32 v )
 #ifndef __GX__
 		Normalize( &gSP.vertices[v].nx );
 #else //!__GX__
-		guVecNormalize((guVector*) &gSP.vertices[v].nx);
+		gSPNormalize( &gSP.vertices[v].nx );
 #endif //__GX__
 
 		r = gSP.lights[gSP.numLights].r;
@@ -197,7 +210,8 @@ void gSPProcessVertex( u32 v )
 			intensity = guVecDotProduct((guVector*) &gSP.vertices[v].nx,(guVector*) &gSP.lights[i].x );
 #endif //__GX__
 
-			if (intensity < 0.0f) intensity = 0.0f;
+			// Not (intensity < 0): that lets a NaN through
+			if (!(intensity > 0.0f)) intensity = 0.0f;
 
 			r += gSP.lights[i].r * intensity;
 			g += gSP.lights[i].g * intensity;
@@ -220,13 +234,16 @@ void gSPProcessVertex( u32 v )
 #ifndef __GX__
 			Normalize( &gSP.vertices[v].nx );
 #else //!__GX__
-			guVecNormalize((guVector*) &gSP.vertices[v].nx);
+			gSPNormalize( &gSP.vertices[v].nx );
 #endif //__GX__
 
 			if (gSP.geometryMode & G_TEXTURE_GEN_LINEAR)
 			{   
-				gSP.vertices[v].s = acosf(gSP.vertices[v].nx) * 325.94931f;
-				gSP.vertices[v].t = acosf(gSP.vertices[v].ny) * 325.94931f;
+				// A normalized component can round past 1 (acosf: NaN)
+				f32 nx = min( 1.0f, max( -1.0f, gSP.vertices[v].nx ) );
+				f32 ny = min( 1.0f, max( -1.0f, gSP.vertices[v].ny ) );
+				gSP.vertices[v].s = acosf(nx) * 325.94931f;
+				gSP.vertices[v].t = acosf(ny) * 325.94931f;
 			}
 			else // G_TEXTURE_GEN
 			{
@@ -487,7 +504,7 @@ void gSPLight( u32 l, s32 n )
 #ifndef __GX__
 		Normalize( &gSP.lights[n].x );
 #else //!__GX__
-		guVecNormalize((guVector*) &gSP.lights[n].x);
+		gSPNormalize( &gSP.lights[n].x );
 #endif //__GX__
 	}
 

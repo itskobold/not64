@@ -10,7 +10,7 @@ AS		=powerpc-eabi-as
 # semantics (NaN, infinities, signed zeros) that the COP1 emulation and the
 # renderer's clipping rely on. It is enabled only for code where they can't
 # matter (FAST_MATH_OBJS, below).
-COMMON_FLAGS = -pipe -O3 -fno-math-errno -Wall -Wno-multichar -mrvl -mcpu=750 -meabi -msdata=data -mhard-float -flto=auto \
+COMMON_FLAGS = -pipe -O3 -fno-math-errno -MMD -MP -Wall -Wno-multichar -mrvl -mcpu=750 -meabi -msdata=data -mhard-float -flto=auto \
 	  -DGEKKO -DWII -DRELEASE -DMENU_V2 -DGLN64_GX -DUSE_EXPANSION \
 	  -DPPC_DYNAREC -DUSE_RECOMP_CACHE -DFASTMEM -DNDEBUG \
 	  -I$(DEVKITPRO)/libogc/include -I$(DEVKITPRO)/portlibs/ppc/include
@@ -304,5 +304,10 @@ install:
 	cp -rv doc "$(SHARE)"
 	
 clean:
-	find . -name '*.o' -print0 | xargs -0r rm -f
+	find . \( -name '*.o' -o -name '*.d' \) -print0 | xargs -0r rm -f
 	rm -f wii64-glN64.elf wii64-glN64.dol wii64-glN64.elf.map
+
+# Rebuild an object when a header it includes changes (-MMD -MP write a .d
+#   file next to each object): without this, a changed struct or #define
+#   leaves objects compiled against the old one
+-include $(wildcard *.d */*.d */*/*.d)

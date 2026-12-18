@@ -1605,8 +1605,8 @@ void TextureCache_ActivateTexture( u32 t, CachedTexture *texture )
 		w = (w < 1) ? 1 : ((w > 1024) ? 1024 : w);
 		h = (h < 1) ? 1 : ((h > 1024) ? 1024 : h);
 		GX_InitTexObj(&texture->GXtex, texture->GXtexture, (u16) w, (u16) h, texture->GXtexfmt, 
-			texture->clampS ? GX_CLAMP : GX_REPEAT, 
-			texture->clampT ? GX_CLAMP : GX_REPEAT, GX_FALSE); 
+			TextureCache_GXWrap( texture->clampS, w ),
+			TextureCache_GXWrap( texture->clampT, h ), GX_FALSE);
 		if (texture->frameBufferTexture || OGL.GXuseMinMagNearest)
 			GX_InitTexObjLOD(&texture->GXtex, GX_NEAR, GX_NEAR, 0.0f, 0.0f, 0.0f, GX_FALSE, GX_FALSE, GX_ANISO_1);
 		else

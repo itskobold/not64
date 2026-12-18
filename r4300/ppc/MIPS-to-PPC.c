@@ -5617,7 +5617,9 @@ static void genCheckMemoryConst(unsigned int constant, int span){
 		preCall = get_curr_dst();
 	}
 #endif
-	GEN_LI(ppc, R4, span);
+	// The span goes in DYNAREG_TEMP, not r4: r4 may hold a cached MIPS
+	//   register, and the trampoline must save it before it is overwritten
+	GEN_LI(ppc, DYNAREG_TEMP, span);
 	set_next_dst(ppc);
 	// Saves and restores the volatile registers around invalidate_range
 	GEN_B(ppc, add_jump(&dyna_invalidate_saveall, 1, 1), 0, 1);

@@ -339,11 +339,16 @@ void RSP_ProcessDList()
 		GBI.cmd[RSP.cmd]( w0, w1 );
 	}
 
-/*	if (OGL.frameBufferTextures && gDP.colorImage.changed)
+#ifdef __GX__
+	// Save the frame as soon as it is drawn, which also copies it to RDRAM:
+	//   the CPU may read it before the next VI or color image change
+	if (OGL.frameBufferTextures && gDP.colorImage.changed &&
+		(gDP.colorImage.address != gDP.depthImageAddress))
 	{
 		FrameBuffer_SaveBuffer( gDP.colorImage.address, gDP.colorImage.size, gDP.colorImage.width, gDP.colorImage.height );
 		gDP.colorImage.changed = FALSE;
-	}*/
+	}
+#endif // __GX__
 
 	RSP.busy = FALSE;
 	RSP.DList++;

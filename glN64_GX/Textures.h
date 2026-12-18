@@ -134,6 +134,15 @@ BOOL TextureCache_FreeNextTexture();
 // Allocate GX texture memory for owner, evicting other textures as needed;
 // NULL if the request cannot be satisfied
 u8 *TextureCache_AllocGX( u32 bytes, CachedTexture *owner );
+
+// The GX wrap mode for one side of a texture. GX repeats only power-of-two
+//   sizes: repeating any other size is undefined (a seam of other texels at
+//   the edge), so it is clamped instead. The texture's texels past the N64
+//   tile already repeat its edge, as the N64 does when it clamps
+static inline u8 TextureCache_GXWrap( BOOL clamp, u32 size )
+{
+	return (clamp || (size & (size - 1))) ? GX_CLAMP : GX_REPEAT;
+}
 #endif // __GX__
 // Largest texture side GX can sample
 #define GX_MAX_TEXTURE_SIZE 1024

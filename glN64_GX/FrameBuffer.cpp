@@ -28,6 +28,7 @@
 #include "Textures.h"
 #include "Combiner.h"
 #include "Types.h"
+#include "gDP.h"
 
 FrameBufferInfo frameBuffer;
 
@@ -205,6 +206,75 @@ void FrameBuffer_Destroy()
 		FrameBuffer_RemoveBottom();
 }
 
+#ifdef __GX__
+// Writes a saved framebuffer's EFB copy back to its color image in RDRAM, at
+//   the N64's resolution. Some games read the color buffer with the CPU:
+//   Banjo-Kazooie's jigsaw transition copies it into a texture of its own.
+//   Without this, RDRAM holds no picture and the copy comes out black
+static void FrameBuffer_CopyToRDRAM( FrameBuffer *buffer )
+{
+	CachedTexture *texture = buffer->texture;
+	u32 width = buffer->width, height = buffer->height;
+	u32 bpp = (buffer->size == G_IM_SIZ_32b) ? 4 : (buffer->size == G_IM_SIZ_16b) ? 2 : 0;
+
+	// The depth buffer is drawn to as a color image only to clear it: games
+	//   that read depth back from RDRAM must not find colors there
+	if (!texture->GXtexture || !texture->width || !texture->height || !bpp ||
+		(buffer->startAddress == gDP.depthImageAddress) ||
+		(buffer->startAddress + width * height * bpp > RDRAMSize))
+		return;
+
+	// Wait for the EFB copy to land in main memory, then read it from there
+	GX_DrawDone();
+	DCInvalidateRange( texture->GXtexture, texture->textureBytes );
+
+	const u8 *src = (const u8*) texture->GXtexture;
+	const bool rgba8 = (texture->GXtexfmt == GX_TF_RGBA8);
+	const u32 tileBytes = rgba8 ? 64 : 32;		// A 4x4 tile: AR then GB for RGBA8
+	const u32 tileRowBytes = (texture->GXrealWidth >> 2) * tileBytes;
+
+	// Sample the copy at each N64 pixel's center, in 16.16 fixed point
+	const u32 stepX = (u32)((float)texture->width / (float)width * 65536.0f);
+	const u32 stepY = (u32)((float)texture->height / (float)height * 65536.0f);
+	const u32 maxX = texture->width - 1, maxY = texture->height - 1;
+
+	u8 *dst = &RDRAM[buffer->startAddress];
+	u32 sy = stepY >> 1;
+	for (u32 y = 0; y < height; y++, sy += stepY)
+	{
+		u32 ty = sy >> 16;
+		if (ty > maxY) ty = maxY;
+		const u8 *row = src + (ty >> 2) * tileRowBytes + ((ty & 3) << 2) * 2;
+		u32 sx = stepX >> 1;
+		for (u32 x = 0; x < width; x++, sx += stepX)
+		{
+			u32 tx = sx >> 16;
+			if (tx > maxX) tx = maxX;
+			const u8 *texel = row + (tx >> 2) * tileBytes + (tx & 3) * 2;
+			u32 r, g, b;
+			if (rgba8)
+			{
+				r = texel[1];
+				g = texel[32];
+				b = texel[33];
+			}
+			else
+			{
+				u32 c = (texel[0] << 8) | texel[1];		// RGB565
+				r = (c >> 8) & 0xF8;
+				g = (c >> 3) & 0xFC;
+				b = (c << 3) & 0xF8;
+			}
+			if (bpp == 2)
+				((u16*) dst)[x] = ((r >> 3) << 11) | ((g >> 3) << 6) | ((b >> 3) << 1) | 1;
+			else
+				((u32*) dst)[x] = (r << 24) | (g << 16) | (b << 8) | 0xFF;
+		}
+		dst += width * bpp;
+	}
+}
+#endif // __GX__
+
 void FrameBuffer_SaveBuffer( u32 address, u16 size, u16 width, u16 height )
 {
 	FrameBuffer *current = frameBuffer.top;
@@ -243,8 +313,10 @@ void FrameBuffer_SaveBuffer( u32 address, u16 size, u16 width, u16 height )
 			if (current->texture->GXtexture) GX_CopyTex(current->texture->GXtexture, GX_FALSE);
 			GX_PixModeSync();
 			GX_SetCopyFilter(rmode->aa, rmode->sample_pattern, GX_TRUE, rmode->vfilter);
+			FrameBuffer_CopyToRDRAM( current );
 #endif // __GX__
 
+			// After the copy to RDRAM, which would overwrite the marker
 			FrameBuffer_SetMarker( current );
 
 			current->changed = TRUE;
@@ -353,6 +425,7 @@ void FrameBuffer_SaveBuffer( u32 address, u16 size, u16 width, u16 height )
 	if (current->texture->GXtexture) GX_CopyTex(current->texture->GXtexture, GX_FALSE);
 	GX_PixModeSync();
 	GX_SetCopyFilter(rmode->aa, rmode->sample_pattern, GX_TRUE, rmode->vfilter);
+	FrameBuffer_CopyToRDRAM( current );
 #endif // __GX__
 
 	FrameBuffer_SetMarker( current );
