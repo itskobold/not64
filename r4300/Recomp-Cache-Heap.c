@@ -208,6 +208,7 @@ static void unlink_func(PowerPC_func* func){
 static void detach_func(PowerPC_func* func, unsigned int addr){
 	PowerPC_block* block = blocks_get(addr>>12);
 	if(block) remove_func(&block->funcs, func);
+	jump_cache_clear_func(func);
 	unlink_func(func);
 }
 
@@ -366,6 +367,7 @@ void RecompCache_Realloc(PowerPC_func* func, unsigned int new_size){
 	// Remove any func links first since the code is about to change:
 	//   nothing may patch the old code once it is freed
 	unlink_func(func);
+	jump_cache_clear_func(func);
 	// There should be no need for the code to be preserved
 	__lwp_heap_free(cache, func->code);
 	func->code = NULL;
@@ -467,6 +469,7 @@ void RecompCache_Link(PowerPC_func* src_func, PowerPC_instr* src_instr,
 }
 
 void RecompCache_Init(void){
+	jump_cache_init();
 	if(!cache){
 		cache = malloc(sizeof(heap_cntrl));
 		if(!cache) abort();

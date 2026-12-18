@@ -46,6 +46,7 @@ static void genCallInterp(MIPS_instr);
 #define JUMPTO_OFF_SIZE  11
 #define JUMPTO_ADDR_SIZE 11
 static void genJumpTo(unsigned int loc, unsigned int type);
+static void genJumpIndirect(void);
 static void genUpdateCount(int checkCount);
 static void genCheckFP(void);
 static void genCallDynaMem(memType type, int count, int _rs, int _rt, short immed);
@@ -2582,15 +2583,17 @@ static int JR(MIPS_instr mips){
 #ifdef COMPARE_CORE
 	GEN_LI(ppc, R4, 1);
 	set_next_dst(ppc);
-#endif
 	genUpdateCount(0);
 
 	invalidateRegisters();
 
-#ifdef INTERPRET_JR
 	genJumpTo(SDAREL(local_rs32), JUMPTO_REG);
-#else // INTERPRET_JR
-	// TODO: jr
+#else
+	genUpdateCount(1); // Sets cr3 to (next_interupt ? Count)
+
+	invalidateRegisters();
+
+	genJumpIndirect();
 #endif
 
 	// Let's still recompile the delay slot in place in case its branched to
@@ -2626,8 +2629,10 @@ static int JALR(MIPS_instr mips){
 #ifdef COMPARE_CORE
 	GEN_LI(ppc, R4, 1);
 	set_next_dst(ppc);
-#endif
 	genUpdateCount(0);
+#else
+	genUpdateCount(1); // Sets cr3 to (next_interupt ? Count)
+#endif
 
 	// Set LR to next instruction
 	int rd = mapRegisterNew( MIPS_GET_RD(mips), 1 );
@@ -2640,10 +2645,10 @@ static int JALR(MIPS_instr mips){
 
 	flushRegisters();
 
-#ifdef INTERPRET_JALR
+#ifdef COMPARE_CORE
 	genJumpTo(SDAREL(local_rs32), JUMPTO_REG);
-#else // INTERPRET_JALR
-	// TODO: jalr
+#else
+	genJumpIndirect();
 #endif
 
 	// Let's still recompile the delay slot in place in case its branched to
@@ -5444,6 +5449,46 @@ static void genJumpTo(unsigned int loc, unsigned int type){
 		GEN_BLR(ppc, 1);
 		set_next_dst(ppc);
 	}
+}
+
+// Jumps to the address in local_rs32 (JR, JALR), after genUpdateCount(1) and
+//   with every register flushed. The address is looked up in the jump cache:
+//   on a hit this jumps straight to its code; on a miss, or when an interrupt
+//   is due, it returns the address to the trampoline (dynarec()).
+static void genJumpIndirect(void){
+	PowerPC_instr ppc;
+	// r3 = the destination
+	GEN_LWZ(ppc, R3, SDAREL(local_rs32), R13);
+	set_next_dst(ppc);
+	// if(next_interupt <= Count) return
+	GEN_BLELR(ppc, CR3, 0);
+	set_next_dst(ppc);
+	// r4 = &jump_cache[(r3 >> 2) % JUMP_CACHE_SIZE]: 16-byte entries
+	GEN_LIS(ppc, R4, extractUpper16(jump_cache));
+	set_next_dst(ppc);
+	GEN_ADDI(ppc, R4, R4, extractLower16(jump_cache));
+	set_next_dst(ppc);
+	GEN_RLWINM(ppc, R5, R3, 2, 32-2-12-2, 31-4);
+	set_next_dst(ppc);
+	GEN_LWZUX(ppc, R0, R4, R5);
+	set_next_dst(ppc);
+	// Not cached: return
+	GEN_CMPL(ppc, CR0, R0, R3);
+	set_next_dst(ppc);
+	GEN_BNELR(ppc, CR0, 0);
+	set_next_dst(ppc);
+	// The code and its func
+	GEN_LWZ(ppc, R0, offsetof(JumpCacheEntry, code), R4);
+	set_next_dst(ppc);
+	GEN_LWZ(ppc, DYNAREG_FUNC, offsetof(JumpCacheEntry, func), R4);
+	set_next_dst(ppc);
+	GEN_MTCTR(ppc, R0);
+	set_next_dst(ppc);
+	// last_addr = the destination, as on entry from the trampoline
+	GEN_STW(ppc, R3, SDAREL(last_addr), R13);
+	set_next_dst(ppc);
+	GEN_BCTR(ppc);
+	set_next_dst(ppc);
 }
 
 // Updates Count, and sets cr3 to (next_interupt ? Count)

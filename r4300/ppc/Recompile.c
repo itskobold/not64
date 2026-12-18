@@ -29,6 +29,7 @@
 
 #include <ogc/cache.h>
 #include <stdlib.h>
+#include <malloc.h>
 #include <string.h>
 #include <stdio.h>
 #include <assert.h>
@@ -716,6 +717,8 @@ static void unlink_tree(PowerPC_func_node* node){
 
 void dyna_tlb_page_changed(unsigned int vpage){
 	if(vpage >= (0x80000000>>12) && vpage < (0xC0000000>>12)) return;
+	// Jumps through JR/JALR to this page must go through dynarec() too
+	jump_cache_clear_page(vpage);
 	PowerPC_block* block = blocks_get(vpage);
 	if(!block) return;
 	// Every way into this page's code now goes through dynarec(), which
@@ -747,6 +750,52 @@ void invalidate_phys_aliases(unsigned int start, unsigned int end){
 			// Only if that virtual page still holds code from this page
 			if(!vblock || vblock->phys_page != page) continue;
 			free_funcs_in_range(vblock, vbase + (rlo - page), vbase + (rhi - page));
+		}
+	}
+}
+
+JumpCacheEntry* jump_cache = NULL;
+
+void jump_cache_init(void){
+	if(!jump_cache){
+		// In MEM1, aligned so that an entry never straddles a cache line
+		jump_cache = memalign(32, JUMP_CACHE_SIZE * sizeof(JumpCacheEntry));
+		if(!jump_cache) abort();
+	}
+	jump_cache_flush();
+}
+
+void jump_cache_flush(void){
+	if(!jump_cache) return;
+	// mips_pc 1 is never a jump target (it isn't word aligned)
+	int i;
+	for(i = 0; i < JUMP_CACHE_SIZE; ++i){
+		jump_cache[i].mips_pc = 1;
+		jump_cache[i].code = NULL;
+		jump_cache[i].func = NULL;
+	}
+}
+
+void jump_cache_clear_func(PowerPC_func* func){
+	unsigned int pc;
+	if(!jump_cache) return;
+	for(pc = func->start_addr; pc < func->end_addr; pc += 4){
+		JumpCacheEntry* e = &jump_cache[JUMP_CACHE_INDEX(pc)];
+		if(e->func == func){
+			e->mips_pc = 1;
+			e->func = NULL;
+		}
+	}
+}
+
+void jump_cache_clear_page(unsigned int page){
+	unsigned int pc;
+	if(!jump_cache) return;
+	for(pc = page << 12; pc < (page << 12) + 0x1000; pc += 4){
+		JumpCacheEntry* e = &jump_cache[JUMP_CACHE_INDEX(pc)];
+		if(e->mips_pc == pc){
+			e->mips_pc = 1;
+			e->func = NULL;
 		}
 	}
 }

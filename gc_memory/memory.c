@@ -780,6 +780,12 @@ static void do_SP_task()
 				 fast_memory = 0;
 				 for(j=0; j<0x100000; j++)
 				   invalid_code_set(j, 1);
+#ifdef PPC_DYNAREC
+				 {
+				    extern void jump_cache_flush(void);
+				    jump_cache_flush();
+				 }
+#endif
 			      }
 			 }
 		    }

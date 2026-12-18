@@ -174,6 +174,8 @@ void dynarec(unsigned int address){
 
 		// Recompute the block offset
 		PowerPC_instr* code = func->code_addr[index];
+		// JR and JALR to this address can now find it themselves
+		jump_cache_fill(address, func, code);
 		
 		// Create a link if possible
 		if(link_branch && !func_was_freed(last_func))
