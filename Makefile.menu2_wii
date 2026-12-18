@@ -186,6 +186,14 @@ FAST_MATH_OBJS	= glN64_GX/Textures.o rsp_hle/alist.o rsp_hle/alist_audio.o \
 $(FAST_MATH_OBJS): CFLAGS += -ffast-math
 $(FAST_MATH_OBJS): CXXFLAGS += -ffast-math
 
+# `make DOLPHIN_LOG=1`: log to Dolphin through dlog() (main/dolphin_log.h), for
+#   the test harness in tools/dolphin. Clean first when switching: the flag
+#   changes no file, so objects built without it would be kept
+ifeq ($(DOLPHIN_LOG),1)
+COMMON_FLAGS	+= -DDOLPHIN_LOG
+OBJ				+= main/dolphin_log.o
+endif
+
 all:	wii64-glN64.elf
 
 r4300/ppc/dyna_tramp.o:	r4300/ppc/dyna_tramp.s

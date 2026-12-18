@@ -243,6 +243,10 @@ void (*fBGetFrameBufferInfo)(void *p) = NULL;
 // Read PAD format from Classic if available
 u16 readWPAD(void);
 
+#ifdef DOLPHIN_LOG
+#include "dolphin_log.h"
+#endif
+
 int main(int argc, char* argv[]){
 #ifdef HW_RVL
 	/* devkitPro libogc's malloc carries on into MEM2 at its arena's start (0x90002000) once MEM1
@@ -258,6 +262,9 @@ int main(int argc, char* argv[]){
 #endif
 
 	Initialise(); // Stock OGC initialization
+#ifdef DOLPHIN_LOG
+	dlog_init(); // Test builds only: see tools/dolphin
+#endif
 //	vmode = VIDEO_GetPreferredMode(NULL);
 #ifndef WII
 	DVD_Init();

@@ -5,3 +5,6 @@
 *.map
 .idea/
 .DS_Store
+
+# Dolphin test harness work folder (tools/dolphin)
+.dolphin/
