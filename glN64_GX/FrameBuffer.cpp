@@ -137,6 +137,8 @@ void FrameBuffer_RemoveBuffer( u32 address )
 	{
 		if (current->startAddress == address)
 		{
+			// Called only from TextureCache_Remove(Bottom), which frees the
+			//   texture itself: FrameBuffer_Remove mustn't free it again
 			current->texture = NULL;
 			FrameBuffer_Remove( current );
 			return;
@@ -206,6 +208,10 @@ void FrameBuffer_Destroy()
 void FrameBuffer_SaveBuffer( u32 address, u16 size, u16 width, u16 height )
 {
 	FrameBuffer *current = frameBuffer.top;
+
+	// An empty buffer would end before it starts (endAddress wraps)
+	if (!width || !height)
+		return;
 
 	// Search through saved frame buffers
 	while (current != NULL)
@@ -434,6 +440,9 @@ void FrameBuffer_RenderBuffer( u32 address )
 			GX_SetZMode(GX_DISABLE,GX_ALWAYS,GX_FALSE);
 			GX_SetCullMode (GX_CULL_NONE);
 			GX_SetFog(GX_FOG_NONE,0.1,1.0,0.0,1.0,(GXColor) {0,0,0,255});
+			// A primitive depth draw may have left it on (CHANGED_RENDERMODE
+			//   restores it)
+			GX_SetZTexture(GX_ZT_DISABLE,GX_TF_Z8,0);
 
 			Mtx44 GXprojection;
 			guOrtho(GXprojection, 0, OGL.height, 0, OGL.width, 0.0f, 1.0f);
@@ -568,6 +577,9 @@ void FrameBuffer_RestoreBuffer( u32 address, u16 size, u16 width )
 			GX_SetZMode(GX_DISABLE,GX_ALWAYS,GX_FALSE);
 			GX_SetCullMode (GX_CULL_NONE);
 			GX_SetFog(GX_FOG_NONE,0.1,1.0,0.0,1.0,(GXColor) {0,0,0,255});
+			// A primitive depth draw may have left it on (CHANGED_RENDERMODE
+			//   restores it)
+			GX_SetZTexture(GX_ZT_DISABLE,GX_TF_Z8,0);
 
 			Mtx44 GXprojection;
 			guOrtho(GXprojection, 0, OGL.height, 0, OGL.width, 0.0f, 1.0f);

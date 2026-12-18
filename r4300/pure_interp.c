@@ -841,237 +841,24 @@ static void TLBR()
    EntryLo1 = (tlb_e[index].pfn_odd << 6) | (tlb_e[index].c_odd << 3)
      | (tlb_e[index].d_odd << 2) | (tlb_e[index].v_odd << 1)
        | tlb_e[index].g;
+   tlb_check_asid();
    interp_addr+=4;
 }
 
 static void TLBWI()
 {
-   unsigned int i;
-
-   if (tlb_e[Index&0x1F].v_even)
-     {
-	for (i=tlb_e[Index&0x1F].start_even; i<tlb_e[Index&0x1F].end_even; i+=0x1000)
-#ifdef USE_TLB_CACHE
-	  TLBCache_set_r(i>>12, 0);
-#else
-	  tlb_LUT_r[i>>12] = 0;
-#endif
-	if (tlb_e[Index&0x1F].d_even)
-	  for (i=tlb_e[Index&0x1F].start_even; i<tlb_e[Index&0x1F].end_even; i+=0x1000)
-#ifdef USE_TLB_CACHE
-	    TLBCache_set_w(i>>12, 0);
-#else
-	    tlb_LUT_w[i>>12] = 0;
-#endif
-     }
-   if (tlb_e[Index&0x1F].v_odd)
-     {
-	for (i=tlb_e[Index&0x1F].start_odd; i<tlb_e[Index&0x1F].end_odd; i+=0x1000)
-#ifdef USE_TLB_CACHE
-	  TLBCache_set_r(i>>12, 0);
-#else
-	  tlb_LUT_r[i>>12] = 0;
-#endif
-	if (tlb_e[Index&0x1F].d_odd)
-	  for (i=tlb_e[Index&0x1F].start_odd; i<tlb_e[Index&0x1F].end_odd; i+=0x1000)
-#ifdef USE_TLB_CACHE
-	    TLBCache_set_w(i>>12, 0);
-#else
-	    tlb_LUT_w[i>>12] = 0;
-#endif
-     }
-   tlb_e[Index&0x1F].g = (EntryLo0 & EntryLo1 & 1);
-   tlb_e[Index&0x1F].pfn_even = (EntryLo0 & 0x3FFFFFC0) >> 6;
-   tlb_e[Index&0x1F].pfn_odd = (EntryLo1 & 0x3FFFFFC0) >> 6;
-   tlb_e[Index&0x1F].c_even = (EntryLo0 & 0x38) >> 3;
-   tlb_e[Index&0x1F].c_odd = (EntryLo1 & 0x38) >> 3;
-   tlb_e[Index&0x1F].d_even = (EntryLo0 & 0x4) >> 2;
-   tlb_e[Index&0x1F].d_odd = (EntryLo1 & 0x4) >> 2;
-   tlb_e[Index&0x1F].v_even = (EntryLo0 & 0x2) >> 1;
-   tlb_e[Index&0x1F].v_odd = (EntryLo1 & 0x2) >> 1;
-   tlb_e[Index&0x1F].asid = (EntryHi & 0xFF);
-   tlb_e[Index&0x1F].vpn2 = (EntryHi & 0xFFFFE000) >> 13;
-   //tlb_e[Index&0x1F].r = (EntryHi & 0xC000000000000000LL) >> 62;
-   tlb_e[Index&0x1F].mask = (PageMask & 0x1FFE000) >> 13;
-
-   tlb_e[Index&0x1F].start_even = tlb_e[Index&0x1F].vpn2 << 13;
-   tlb_e[Index&0x1F].end_even = tlb_e[Index&0x1F].start_even+
-     (tlb_e[Index&0x1F].mask << 12) + 0xFFF;
-   tlb_e[Index&0x1F].phys_even = tlb_e[Index&0x1F].pfn_even << 12;
-
-   if (tlb_e[Index&0x1F].v_even)
-     {
-	if (tlb_e[Index&0x1F].start_even < tlb_e[Index&0x1F].end_even &&
-	    !(tlb_e[Index&0x1F].start_even >= 0x80000000 &&
-	    tlb_e[Index&0x1F].end_even < 0xC0000000) &&
-	    tlb_e[Index&0x1F].phys_even < 0x20000000)
-	  {
-	     for (i=tlb_e[Index&0x1F].start_even;i<tlb_e[Index&0x1F].end_even;i+=0x1000)
-#ifdef USE_TLB_CACHE
-		TLBCache_set_r(i>>12, 0x80000000 |
-	       (tlb_e[Index&0x1F].phys_even + (i - tlb_e[Index&0x1F].start_even + 0xFFF)));
-#else
-	       tlb_LUT_r[i>>12] = 0x80000000 |
-	       (tlb_e[Index&0x1F].phys_even + (i - tlb_e[Index&0x1F].start_even + 0xFFF));
-#endif
-	     if (tlb_e[Index&0x1F].d_even)
-	       for (i=tlb_e[Index&0x1F].start_even;i<tlb_e[Index&0x1F].end_even;i+=0x1000)
-#ifdef USE_TLB_CACHE
-		TLBCache_set_w(i>>12, 0x80000000 |
-	       (tlb_e[Index&0x1F].phys_even + (i - tlb_e[Index&0x1F].start_even + 0xFFF)));
-#else
-		 tlb_LUT_w[i>>12] = 0x80000000 |
-	       (tlb_e[Index&0x1F].phys_even + (i - tlb_e[Index&0x1F].start_even + 0xFFF));
-#endif
-	  }
-     }
-
-   tlb_e[Index&0x1F].start_odd = tlb_e[Index&0x1F].end_even+1;
-   tlb_e[Index&0x1F].end_odd = tlb_e[Index&0x1F].start_odd+
-     (tlb_e[Index&0x1F].mask << 12) + 0xFFF;
-   tlb_e[Index&0x1F].phys_odd = tlb_e[Index&0x1F].pfn_odd << 12;
-
-   if (tlb_e[Index&0x1F].v_odd)
-     {
-	if (tlb_e[Index&0x1F].start_odd < tlb_e[Index&0x1F].end_odd &&
-	    !(tlb_e[Index&0x1F].start_odd >= 0x80000000 &&
-	    tlb_e[Index&0x1F].end_odd < 0xC0000000) &&
-	    tlb_e[Index&0x1F].phys_odd < 0x20000000)
-	  {
-	     for (i=tlb_e[Index&0x1F].start_odd;i<tlb_e[Index&0x1F].end_odd;i+=0x1000)
-#ifdef USE_TLB_CACHE
-		TLBCache_set_r(i>>12, 0x80000000 |
-	       (tlb_e[Index&0x1F].phys_odd + (i - tlb_e[Index&0x1F].start_odd + 0xFFF)));
-#else
-	       tlb_LUT_r[i>>12] = 0x80000000 |
-	       (tlb_e[Index&0x1F].phys_odd + (i - tlb_e[Index&0x1F].start_odd + 0xFFF));
-#endif
-	     if (tlb_e[Index&0x1F].d_odd)
-	       for (i=tlb_e[Index&0x1F].start_odd;i<tlb_e[Index&0x1F].end_odd;i+=0x1000)
-#ifdef USE_TLB_CACHE
-		TLBCache_set_w(i>>12, 0x80000000 |
-	       (tlb_e[Index&0x1F].phys_odd + (i - tlb_e[Index&0x1F].start_odd + 0xFFF)));
-#else
-		 tlb_LUT_w[i>>12] = 0x80000000 |
-	       (tlb_e[Index&0x1F].phys_odd + (i - tlb_e[Index&0x1F].start_odd + 0xFFF));
-#endif
-	  }
-     }
+   tlb_write_entry(Index & 0x1F);
    interp_addr+=4;
 }
 
 static void TLBWR()
 {
-	unsigned int i;
 	update_count();
 	{
 		unsigned int w = Wired & 0x1F;
 		Random = (w + (Count / count_per_op) % (32 - w)) & 0x1F;
 	}
-
-	if (tlb_e[Random].v_even){
-		for (i=tlb_e[Random].start_even; i<tlb_e[Random].end_even; i+=0x1000)
-#ifdef USE_TLB_CACHE
-			TLBCache_set_r(i>>12, 0);
-#else
-			tlb_LUT_r[i>>12] = 0;
-#endif
-		if (tlb_e[Random].d_even)
-			for (i=tlb_e[Random].start_even; i<tlb_e[Random].end_even; i+=0x1000)
-#ifdef USE_TLB_CACHE
-				TLBCache_set_w(i>>12, 0);
-#else
-				tlb_LUT_w[i>>12] = 0;
-#endif
-	}
-	if (tlb_e[Random].v_odd){
-		for (i=tlb_e[Random].start_odd; i<tlb_e[Random].end_odd; i+=0x1000)
-#ifdef USE_TLB_CACHE
-			TLBCache_set_r(i>>12, 0);
-#else
-			tlb_LUT_r[i>>12] = 0;
-#endif
-	if (tlb_e[Random].d_odd)
-		for (i=tlb_e[Random].start_odd; i<tlb_e[Random].end_odd; i+=0x1000)
-#ifdef USE_TLB_CACHE
-			TLBCache_set_w(i>>12, 0);
-#else
-			tlb_LUT_w[i>>12] = 0;
-#endif
-	}
-
-	tlb_e[Random].g = (EntryLo0 & EntryLo1 & 1);
-	tlb_e[Random].pfn_even = (EntryLo0 & 0x3FFFFFC0) >> 6;
-	tlb_e[Random].pfn_odd = (EntryLo1 & 0x3FFFFFC0) >> 6;
-	tlb_e[Random].c_even = (EntryLo0 & 0x38) >> 3;
-	tlb_e[Random].c_odd = (EntryLo1 & 0x38) >> 3;
-	tlb_e[Random].d_even = (EntryLo0 & 0x4) >> 2;
-	tlb_e[Random].d_odd = (EntryLo1 & 0x4) >> 2;
-	tlb_e[Random].v_even = (EntryLo0 & 0x2) >> 1;
-	tlb_e[Random].v_odd = (EntryLo1 & 0x2) >> 1;
-	tlb_e[Random].asid = (EntryHi & 0xFF);
-	tlb_e[Random].vpn2 = (EntryHi & 0xFFFFE000) >> 13;
-	//tlb_e[Random].r = (EntryHi & 0xC000000000000000LL) >> 62;
-	tlb_e[Random].mask = (PageMask & 0x1FFE000) >> 13;
-
-	tlb_e[Random].start_even = tlb_e[Random].vpn2 << 13;
-	tlb_e[Random].end_even = tlb_e[Random].start_even+
-		(tlb_e[Random].mask << 12) + 0xFFF;
-	tlb_e[Random].phys_even = tlb_e[Random].pfn_even << 12;
-
-	if (tlb_e[Random].v_even){
-		if(tlb_e[Random].start_even < tlb_e[Random].end_even &&
-		   !(tlb_e[Random].start_even >= 0x80000000 &&
-		   tlb_e[Random].end_even < 0xC0000000) &&
-		   tlb_e[Random].phys_even < 0x20000000){
-			for (i=tlb_e[Random].start_even;i<tlb_e[Random].end_even;i+=0x1000)
-#ifdef USE_TLB_CACHE
-				TLBCache_set_r(i>>12, 0x80000000 |
-					(tlb_e[Random].phys_even + (i - tlb_e[Random].start_even + 0xFFF)));
-#else
-				tlb_LUT_r[i>>12] = 0x80000000 |
-					(tlb_e[Random].phys_even + (i - tlb_e[Random].start_even + 0xFFF));
-#endif
-			if (tlb_e[Random].d_even)
-				for (i=tlb_e[Random].start_even;i<tlb_e[Random].end_even;i+=0x1000)
-#ifdef USE_TLB_CACHE
-					TLBCache_set_w(i>>12, 0x80000000 |
-						(tlb_e[Random].phys_even + (i - tlb_e[Random].start_even + 0xFFF)));
-#else
-					tlb_LUT_w[i>>12] = 0x80000000 |
-						(tlb_e[Random].phys_even + (i - tlb_e[Random].start_even + 0xFFF));
-#endif
-		}
-	}
-	tlb_e[Random].start_odd = tlb_e[Random].end_even+1;
-	tlb_e[Random].end_odd = tlb_e[Random].start_odd+
-		(tlb_e[Random].mask << 12) + 0xFFF;
-	tlb_e[Random].phys_odd = tlb_e[Random].pfn_odd << 12;
-
-	if (tlb_e[Random].v_odd){
-		if(tlb_e[Random].start_odd < tlb_e[Random].end_odd &&
-		   !(tlb_e[Random].start_odd >= 0x80000000 &&
-		   tlb_e[Random].end_odd < 0xC0000000) &&
-		   tlb_e[Random].phys_odd < 0x20000000){
-			for (i=tlb_e[Random].start_odd;i<tlb_e[Random].end_odd;i+=0x1000)
-#ifdef USE_TLB_CACHE
-				TLBCache_set_r(i>>12, 0x80000000 |
-					(tlb_e[Random].phys_odd + (i - tlb_e[Random].start_odd + 0xFFF)));
-#else
-				tlb_LUT_r[i>>12] = 0x80000000 |
-					(tlb_e[Random].phys_odd + (i - tlb_e[Random].start_odd + 0xFFF));
-#endif
-			if (tlb_e[Random].d_odd)
-				for (i=tlb_e[Random].start_odd;i<tlb_e[Random].end_odd;i+=0x1000)
-#ifdef USE_TLB_CACHE
-					TLBCache_set_w(i>>12, 0x80000000 |
-						(tlb_e[Random].phys_odd + (i - tlb_e[Random].start_odd + 0xFFF)));
-#else
-					tlb_LUT_w[i>>12] = 0x80000000 |
-						(tlb_e[Random].phys_odd + (i - tlb_e[Random].start_odd + 0xFFF));
-#endif
-		}
-	}
+	tlb_write_entry(Random);
 	interp_addr+=4;
 }
 
@@ -1187,6 +974,7 @@ static void MTC0()
 	break;
       case 10:   // EntryHi
 	EntryHi = rrt & 0xFFFFE0FF;
+	tlb_check_asid();
 	break;
       case 11:   // Compare
 	update_count();
@@ -2140,8 +1928,9 @@ static void DMTC1()
 
 static void CTC1()
 {
+   // Only the rounding mode, flags, enables, cause, C and FS bits exist
    if (rfs==31)
-     FCR31 = rrt32;
+     FCR31 = rrt32 & 0x0183FFFF;
    switch((FCR31 & 3))
      {
       case 0:

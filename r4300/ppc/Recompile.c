@@ -67,6 +67,9 @@ static unsigned int forced_interp_pc[MAX_FORCED_INTERP];
 static int num_forced_interp;
 static int regs_exhausted;
 static unsigned int regs_exhausted_pc;
+// Last resort when a function can't be compiled within the buffers:
+//   every instruction goes through the interpreter
+static int interpret_all;
 
 unsigned int get_src_pc(void);
 
@@ -80,6 +83,7 @@ void regcache_exhausted(void){
 
 int must_interpret(unsigned int pc){
 	int i;
+	if(interpret_all) return 1;
 	for(i=0; i<num_forced_interp; ++i)
 		if(forced_interp_pc[i] == pc) return 1;
 	return 0;
@@ -172,6 +176,25 @@ void set_jump_special(int which, int new_jump){
 	jump->new_jump = new_jump;
 }
 
+// Collects the functions in the tree that overlap func (excluding func)
+static int collect_overlaps(PowerPC_func_node* root, PowerPC_func* func,
+                            PowerPC_func** out, int max){
+	// A page holds at most 1024 functions: so does the walk's stack
+	PowerPC_func_node* stack[1024];
+	int sp = 0, n = 0;
+	if(root) stack[sp++] = root;
+	while(sp > 0){
+		PowerPC_func_node* node = stack[--sp];
+		PowerPC_func* f = node->function;
+		if(f != func && f->start_addr < func->end_addr &&
+		   f->end_addr > func->start_addr && n < max)
+			out[n++] = f;
+		if(node->left  && sp < 1024) stack[sp++] = node->left;
+		if(node->right && sp < 1024) stack[sp++] = node->right;
+	}
+	return n;
+}
+
 // Converts a sequence of MIPS instructions to a PowerPC block
 PowerPC_func* recompile_block(PowerPC_block* ppc_block, unsigned int addr){
 	src_first = ppc_block->mips_code + ((addr&0xfff)>>2);
@@ -184,53 +207,52 @@ PowerPC_func* recompile_block(PowerPC_block* ppc_block, unsigned int addr){
 
 	// Create a PowerPC_func for this function
 	PowerPC_func* func = calloc(1, sizeof(PowerPC_func));
+	if(!func) abort();
 	func->start_addr = addr_first;
 	func->end_addr = addr_last;
 	// We'll need to insert this func into the block
 	int needInsert = 1;
 
-	// Check for and remove any overlapping functions
-	PowerPC_func* handle_overlap(PowerPC_func_node** node, PowerPC_func* func){
-		if(!(*node)) return func;
-		// Check for any potentially overlapping functions to the left or right
-		if((*node)->function->end_addr >= func->start_addr)
-			func = handle_overlap(&(*node)->left, func);
-		if((*node)->function->start_addr < func->end_addr)
-			func = handle_overlap(&(*node)->right, func);
-		// Check for overlap with this function
-		if((*node)->function->start_addr > func->start_addr &&
-		   (*node)->function->end_addr == func->end_addr){
-			// (*node)->function is a hole in func
+	// Check for and remove any overlapping functions. The overlapping
+	//   functions are collected first: freeing one restructures the tree
+	PowerPC_func* overlaps[1024];
+	int num_overlaps, i_ov;
+restart_overlap:
+	num_overlaps = collect_overlaps(ppc_block->funcs, func, overlaps, 1024);
+	for(i_ov = 0; i_ov < num_overlaps; ++i_ov){
+		PowerPC_func* other = overlaps[i_ov];
+		if(other->start_addr > func->start_addr &&
+		   other->end_addr == func->end_addr){
+			// other is a hole in func
 			PowerPC_func_hole_node* hole = malloc(sizeof(PowerPC_func_hole_node));
-			hole->addr = (*node)->function->start_addr;
-			hole->next = func->holes;
-			func->holes = hole;
-			// Add all holes from the hole
-			// Get to the end of this func->holes
-			PowerPC_func_hole_node* fhn;
-			for(fhn=func->holes; fhn->next; fhn=fhn->next);
-			// Add fn->function's holes to the end func->holes
-			fhn->next = (*node)->function->holes;
-			// Make sure those holes aren't freed
-			(*node)->function->holes = NULL;
-			// Add it to the freed_funcs list
-			struct func_list* freed = malloc(sizeof(struct func_list));
-			freed->func = (*node)->function, freed->next = freed_funcs;
-			freed_funcs = freed;
-			// Free the hole
-			RecompCache_Free((*node)->function->start_addr);
+			if(hole){
+				hole->addr = other->start_addr;
+				hole->next = func->holes;
+				func->holes = hole;
+				// Add all holes from the hole to the end of func->holes
+				PowerPC_func_hole_node* fhn;
+				for(fhn=func->holes; fhn->next; fhn=fhn->next);
+				fhn->next = other->holes;
+				// Make sure those holes aren't freed
+				other->holes = NULL;
+			}
+			// Free the hole (this marks it freed for the dynarec)
+			RecompCache_Free(other->start_addr);
 
-		} else if(func->start_addr > (*node)->function->start_addr &&
-				  func->end_addr == (*node)->function->end_addr){
-			// func is a hole in fn->function
+		} else if(needInsert &&
+		          func->start_addr > other->start_addr &&
+		          func->end_addr == other->end_addr){
+			// func is a hole in other
 			PowerPC_func_hole_node* hole = malloc(sizeof(PowerPC_func_hole_node));
-			hole->addr = func->start_addr;
-			hole->next = (*node)->function->holes;
-			(*node)->function->holes = hole;
+			if(hole){
+				hole->addr = func->start_addr;
+				hole->next = other->holes;
+				other->holes = hole;
+			}
 			// Free this func since its just a hole now
 			free(func);
 			// Move all our pointers to the outer function
-			func = (*node)->function;
+			func = other;
 			addr_first = func->start_addr;
 			src_first = ppc_block->mips_code + ((addr_first&0xfff)>>2);
 			addr = addr_first;
@@ -238,21 +260,14 @@ PowerPC_func* recompile_block(PowerPC_block* ppc_block, unsigned int addr){
 			RecompCache_Update(func);
 			// Make sure we don't insert the old func again
 			needInsert = 0;
-			// There cannot be another overlapping function
-			//break;
+			// Recheck the overlaps against the outer function
+			goto restart_overlap;
 
-		} else if(func->start_addr < (*node)->function->end_addr &&
-				  func->end_addr   > (*node)->function->start_addr){
-			// Add it to the freed_funcs list
-			struct func_list* freed = malloc(sizeof(struct func_list));
-			freed->func = (*node)->function, freed->next = freed_funcs;
-			freed_funcs = freed;
+		} else {
 			// We have some other non-containment overlap
-			RecompCache_Free((*node)->function->start_addr);
+			RecompCache_Free(other->start_addr);
 		}
-		return func;
 	}
-	func = handle_overlap(&ppc_block->funcs, func);
 	if(needInsert) insert_func(&ppc_block->funcs, func);
 	current_func = func;
 
@@ -263,6 +278,7 @@ PowerPC_func* recompile_block(PowerPC_block* ppc_block, unsigned int addr){
 
 	int retries = 0;
 	num_forced_interp = 0;
+	interpret_all = 0;
 retry:
 	regs_exhausted = 0;
 	src = src_first;
@@ -296,14 +312,29 @@ retry:
 	if(need_pad)
 		genJumpPad();
 
-	if(regs_exhausted && retries++ < 8 && num_forced_interp < MAX_FORCED_INTERP){
+	if(regs_exhausted && !interpret_all &&
+	   num_forced_interp < MAX_FORCED_INTERP &&
+	   !must_interpret(regs_exhausted_pc)){
 		// An instruction needed more host registers than exist
 		forced_interp_pc[num_forced_interp++] = regs_exhausted_pc;
 		goto retry;
-	} else if(code_overflow && retries++ < 8){
-		// Too much PowerPC code (or too many jumps) for the buffers:
-		//   compile only the first half of what fit, and pad to the rest
+	} else if(code_overflow){
 		int n = (src - src_first) / 2;
+		if(!interpret_all && retries++ < 8){
+			// Too much PowerPC code (or too many jumps) for the buffers:
+			//   compile only the first half of what fit, and pad to the rest
+		} else if(!interpret_all){
+			// Still no good: interpret every instruction, which always fits
+			interpret_all = 1;
+			goto retry;
+		} else if(src_last - src_first > 2){
+			// Interpreting everything didn't fit either: take just one
+			//   instruction (with its delay slot) at a time
+			n = 1;
+		} else {
+			// Never execute truncated code
+			abort();
+		}
 		if(n < 1) n = 1;
 		// Never separate a branch from its delay slot
 		if(n < src_last - src_first && is_branch(src_first[n-1])) ++n;
@@ -353,6 +384,47 @@ retry:
 	return func;
 }
 
+// Free every func of the block (post-order, so freeing never restructures
+//   the part of the tree still to be visited)
+static PowerPC_func_node* free_tree(PowerPC_func_node* node){
+	if(!node) return NULL;
+	node->left = free_tree(node->left);
+	node->right = free_tree(node->right);
+	RecompCache_Free(node->function->start_addr);
+	return NULL;
+}
+
+// Drop all the code of a TLB-mapped virtual page: it is recompiled (and
+//   registered as an alias again) when it next runs
+static void drop_virtual_page(unsigned int vpage){
+	PowerPC_block* block = blocks_get(vpage);
+	if(!block) return;
+	block->funcs = free_tree(block->funcs);
+	invalid_code_set(vpage, 1);
+}
+
+// Record that the TLB-mapped virtual page vpage holds code compiled from
+//   the physical page of pblock
+static void add_alias(PowerPC_block* pblock, unsigned int vpage){
+	int i;
+	for(i = 0; i < PPC_BLOCK_ALIASES; ++i)
+		if(pblock->aliases[i] == vpage + 1) return;
+	for(i = 0; i < PPC_BLOCK_ALIASES; ++i)
+		if(!pblock->aliases[i]){
+			pblock->aliases[i] = vpage + 1;
+			return;
+		}
+	// No room: forget the oldest alias, dropping its code so that it can't
+	//   run stale after this physical page changes
+	unsigned int oldest = pblock->aliases[0] - 1;
+	for(i = 1; i < PPC_BLOCK_ALIASES; ++i)
+		pblock->aliases[i-1] = pblock->aliases[i];
+	pblock->aliases[PPC_BLOCK_ALIASES-1] = vpage + 1;
+	PowerPC_block* old = blocks_get(oldest);
+	if(old && old->phys_page == pblock->start_address)
+		drop_virtual_page(oldest);
+}
+
 void init_block(PowerPC_block* ppc_block){
 	PowerPC_block* temp_block;
 
@@ -361,21 +433,27 @@ void init_block(PowerPC_block* ppc_block){
 		unsigned long paddr;
 
 		paddr = virtual_to_physical_address(ppc_block->start_address, 2);
+		ppc_block->phys_page = paddr & ~0xFFF;
 		invalid_code_set(paddr>>12, 0);
 		temp_block = blocks_get(paddr>>12);
 		if(!temp_block){
 			temp_block = calloc(1, sizeof(PowerPC_block));
+			if(!temp_block) abort();
 			blocks_set(paddr>>12, temp_block);
 			temp_block->start_address = paddr & ~0xFFF;
 			temp_block->end_address   = (paddr & ~0xFFF) + 0x1000;
 			init_block(temp_block);
 		}
+		// Stores and DMA to the physical page must reach this code too
+		if(paddr >= 0x80000000 && paddr < 0x80800000)
+			add_alias(temp_block, ppc_block->start_address >> 12);
 
 		paddr += ppc_block->end_address - ppc_block->start_address - 4;
 		invalid_code_set(paddr>>12, 0);
 		temp_block = blocks_get(paddr>>12);
 		if(!temp_block){
 			temp_block = calloc(1, sizeof(PowerPC_block));
+			if(!temp_block) abort();
 			blocks_set(paddr>>12, temp_block);
 			temp_block->start_address = paddr & ~0xFFF;
 			temp_block->end_address   = (paddr & ~0xFFF) + 0x1000;
@@ -389,6 +467,7 @@ void init_block(PowerPC_block* ppc_block){
 		temp_block = blocks_get(paddr>>12);
 		if(!temp_block){
 			temp_block = calloc(1, sizeof(PowerPC_block));
+			if(!temp_block) abort();
 			blocks_set(paddr>>12, temp_block);
 			temp_block->start_address = paddr & ~0xFFF;
 			temp_block->end_address   = (paddr & ~0xFFF) + 0x1000;
@@ -461,8 +540,11 @@ static void pass2(PowerPC_block* ppc_block){
 
 		if(jump_table[i].type & JUMP_TYPE_CALL){ // Call to C function code
 			// old_jump is the address of the function to call
-			int jump_offset = ((unsigned int)jump_table[i].old_jump -
-			                   (unsigned int)current)/4;
+			int jump_offset = ((int)jump_table[i].old_jump -
+			                   (int)current)/4;
+			// bl reaches only +/-32 MB: the code cache is kept in MEM1 for
+			//   this (RecompCache_Init), so this can't happen
+			if(jump_offset >= (1<<23) || jump_offset < -(1<<23)) abort();
 			// We're filling in a jump instrucion
 			*current &= ~(PPC_LI_MASK << PPC_LI_SHIFT);
 			PPC_SET_LI(*current, jump_offset);
@@ -607,16 +689,66 @@ static void genJumpPad(void){
 
 void invalidate_block(PowerPC_block* ppc_block){
 	// Free the code for all the functions in this block
-	PowerPC_func_node* free_tree(PowerPC_func_node* node){
-		if(!node) return NULL;
-		node->left = free_tree(node->left);
-		node->right = free_tree(node->right);
-		RecompCache_Free(node->function->start_addr);
-		return NULL;
-	}
 	ppc_block->funcs = free_tree(ppc_block->funcs);
 	// Now that we've handled the invalidation, reinit ourselves
 	init_block(ppc_block);
+}
+
+void free_funcs_in_range(PowerPC_block* block, unsigned int start, unsigned int end){
+	PowerPC_func* overlaps[1024];
+	PowerPC_func range;
+	int i, n;
+	if(!block || !block->funcs) return;
+	range.start_addr = start;
+	range.end_addr = end;
+	// Collect first: freeing restructures the tree
+	n = collect_overlaps(block->funcs, &range, overlaps, 1024);
+	for(i = 0; i < n; ++i)
+		RecompCache_Free(overlaps[i]->start_addr);
+}
+
+static void unlink_tree(PowerPC_func_node* node){
+	if(!node) return;
+	unlink_tree(node->left);
+	unlink_tree(node->right);
+	RecompCache_UnlinkIncoming(node->function);
+}
+
+void dyna_tlb_page_changed(unsigned int vpage){
+	if(vpage >= (0x80000000>>12) && vpage < (0xC0000000>>12)) return;
+	PowerPC_block* block = blocks_get(vpage);
+	if(!block) return;
+	// Every way into this page's code now goes through dynarec(), which
+	//   recompiles it if the page now maps other physical memory
+	unlink_tree(block->funcs);
+}
+
+void invalidate_phys_aliases(unsigned int start, unsigned int end){
+	unsigned int page;
+	unsigned int len;
+	if(end <= start) return;
+	len   = end - start;
+	start = (start & 0x1FFFFFFF) | 0x80000000;
+	end   = start + len;
+	for(page = start & ~0xFFF; page < end; page += 0x1000){
+		PowerPC_block* pblock;
+		int i;
+		if(invalid_code_get(page>>12)) continue; // No code here
+		pblock = blocks_get(page>>12);
+		if(!pblock) continue;
+		unsigned int rlo = start > page ? start : page;
+		unsigned int rhi = end < page + 0x1000 ? end : page + 0x1000;
+		for(i = 0; i < PPC_BLOCK_ALIASES; ++i){
+			PowerPC_block* vblock;
+			unsigned int vbase;
+			if(!pblock->aliases[i]) continue;
+			vbase = (pblock->aliases[i] - 1) << 12;
+			vblock = blocks_get(vbase >> 12);
+			// Only if that virtual page still holds code from this page
+			if(!vblock || vblock->phys_page != page) continue;
+			free_funcs_in_range(vblock, vbase + (rlo - page), vbase + (rhi - page));
+		}
+	}
 }
 
 // Records a function freed outside of recompile_block (e.g. cache eviction)

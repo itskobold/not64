@@ -53,6 +53,7 @@ void RecompCache_Update(PowerPC_func*);
 static int inline mips_is_jump(MIPS_instr);
 void jump_to(unsigned int);
 void check_interupt();
+void dyna_invalidate_saveall(void); // dyna_tramp.s
 extern int llbit;
 extern long local_rs32, local_rt32;
 extern unsigned long FCR0, FCR31;
@@ -129,10 +130,9 @@ static inline int signExtend(int value, int size){
 static void genCmp64(int cr, int _ra, int _rb){
 	PowerPC_instr ppc;
 	
-	if(getRegisterMapping(_ra) == MAPPING_32 ||
-	   getRegisterMapping(_rb) == MAPPING_32){
-		// Here we cheat a little bit: if either of the registers are mapped
-		// as 32-bit, only compare the 32-bit values
+	if(isRegisterSignExtended32(_ra) && isRegisterSignExtended32(_rb)){
+		// Both values are known to be sign-extended 32-bit values:
+		//   comparing the low words is enough
 		int ra = mapRegister(_ra), rb = mapRegister(_rb);
 		
 		GEN_CMP(ppc, cr, ra, rb);
@@ -154,8 +154,8 @@ static void genCmp64(int cr, int _ra, int _rb){
 static void genCmpi64(int cr, int _ra, short immed){
 	PowerPC_instr ppc;
 	
-	if(getRegisterMapping(_ra) == MAPPING_32){
-		// If we've mapped this register as 32-bit, don't bother with 64-bit
+	if(isRegisterSignExtended32(_ra)){
+		// The value is a sign-extended 32-bit value, as is the immediate
 		int ra = mapRegister(_ra);
 		
 		GEN_CMPI(ppc, cr, ra, immed);
@@ -3803,38 +3803,18 @@ static int ERET(MIPS_instr mips){
 	return INTERPRETED;
 #else // INTERPRET_ERET
 
-	flushRegisters();
-
-	genUpdateCount(0);
-	// Load Status
-	GEN_LWZ(ppc, R3, SDAREL(Status), R13);
+	/* Status.ERL selects ErrorEPC (and is what's cleared) over EPC/EXL:
+	   the interpreter handles that, and the interrupt check. It returns the
+	   new PC unless that is the next instruction, which isn't compiled
+	   (ERET ends the function): return to the trampoline with it then. */
+	genCallInterp(mips);
+	GEN_LIS(ppc, R3, (get_src_pc()+4)>>16);
 	set_next_dst(ppc);
-	// Status & 0xFFFFFFFD
-	GEN_RLWINM(ppc, R3, R3, 0, 31, 29);
+	GEN_ORI(ppc, R3, R3, get_src_pc()+4);
 	set_next_dst(ppc);
-	// llbit = 0
-	GEN_STW(ppc, DYNAREG_ZERO, SDAREL(llbit), R13);
-	set_next_dst(ppc);
-	// Store updated Status
-	GEN_STW(ppc, R3, SDAREL(Status), R13);
-	set_next_dst(ppc);
-	// check_interupt()
-	GEN_B(ppc, add_jump(&check_interupt, 1, 1), 0, 1);
-	set_next_dst(ppc);
-	// Load the old LR
-	GEN_LWZ(ppc, R0, DYNAOFF_LR, R1);
-	set_next_dst(ppc);
-	// interp_addr = EPC
-	GEN_LWZ(ppc, R3, SDAREL(EPC), R13);
-	set_next_dst(ppc);
-	// Restore the LR
-	GEN_MTLR(ppc, R0);
-	set_next_dst(ppc);
-	// Return to trampoline with EPC
 	GEN_BLR(ppc, 0);
 	set_next_dst(ppc);
-
-	return CONVERT_SUCCESS;
+	return INTERPRETED;
 #endif
 }
 
@@ -3856,6 +3836,12 @@ static int MFC0(MIPS_instr mips){
 	genCallInterp(mips);
 	return INTERPRETED;
 #else
+
+	// Count (and Random, derived from it) must be brought up to date first
+	if(MIPS_GET_RD(mips) == 1 || MIPS_GET_RD(mips) == 9){
+		genCallInterp(mips);
+		return INTERPRETED;
+	}
 
 	int rt = mapRegisterNew( MIPS_GET_RT(mips), 1 );
 	// *rt = reg_cop0[rd]
@@ -3937,16 +3923,6 @@ static int MTC0(MIPS_instr mips){
 		set_next_dst(ppc);
 		return CONVERT_SUCCESS;
 	
-	case 10: // EntryHi
-		rrt = mapRegister(rt);
-		// r0 = rt & 0xFFFFE0FF
-		GEN_RLWINM(ppc, R0, rrt, 0, 24, 18);
-		set_next_dst(ppc);
-		// reg_cop0[rd] = r0
-		GEN_STW(ppc, R0, SDAREL(reg_cop0) + rd*4, R13);
-		set_next_dst(ppc);
-		return CONVERT_SUCCESS;
-	
 	case 14: // EPC
 	case 16: // Config
 	case 18: // WatchLo
@@ -3981,6 +3957,7 @@ static int MTC0(MIPS_instr mips){
 		// Do nothing
 		return CONVERT_SUCCESS;
 	
+	case 10: // EntryHi: a new ASID may switch the TLB's address space
 	case 9: // Count
 	case 11: // Compare
 	case 12: // Status
@@ -4134,6 +4111,8 @@ static int DMTC1(MIPS_instr mips){
 	RegMapping rt = mapRegister64( MIPS_GET_RT(mips) );
 	int fs = MIPS_GET_FS(mips);
 	invalidateFPR(fs);
+	// A double may overlay its sibling single (Status.FR clear)
+	flushFPR(fs ^ 1);
 
 	GEN_LWZ(ppc, DYNAREG_TEMP, SDAREL(reg_cop1_double) + fs*4, R13);
 	set_next_dst(ppc);
@@ -4371,6 +4350,9 @@ static int NEG_FP(MIPS_instr mips, int dbl){
 #define PPC_ROUNDING_TRUNC   1
 #define PPC_ROUNDING_CEIL    2
 #define PPC_ROUNDING_FLOOR   3
+// FPSCR images for mtfsf 1 by MIPS rounding mode (the same encoding as RN)
+static const unsigned long long fpscr_rn_table[4] __attribute__((aligned(8))) = { 0, 1, 2, 3 };
+
 static void set_rounding(int rounding_mode){
 	PowerPC_instr ppc;
 
@@ -4725,12 +4707,20 @@ static int CVT_W_FP(MIPS_instr mips, int dbl){
 
 	genCheckFP();
 
-	// Set rounding mode according to FCR31
-	GEN_LFD(ppc, F0, SDAREL(FCR31-1), R13);
+	// Set rounding mode according to FCR31: mtfsf 1 loads FPSCR bits 28-31
+	//   (XE, NI, RN) from the low word of f0, which comes from a table
+	//   indexed by FCR31.RM so that XE and NI stay clear whatever else is
+	//   in FCR31 (its bits 2-3 are the inexact and underflow flags)
+	GEN_LWZ(ppc, R0, SDAREL(FCR31), R13);
 	set_next_dst(ppc);
-
-	// FIXME: Here I have the potential to disable IEEE mode
-	//          and enable inexact exceptions
+	GEN_RLWINM(ppc, R0, R0, 3, 27, 28); // (FCR31 & 3) * 8
+	set_next_dst(ppc);
+	GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16((void*)fpscr_rn_table));
+	set_next_dst(ppc);
+	GEN_ADDI(ppc, DYNAREG_TEMP, DYNAREG_TEMP, extractLower16((void*)fpscr_rn_table));
+	set_next_dst(ppc);
+	GEN_LFDX(ppc, F0, DYNAREG_TEMP, R0);
+	set_next_dst(ppc);
 	set_rounding_reg(F0);
 
 	int fd = MIPS_GET_FD(mips);
@@ -5565,15 +5555,85 @@ static void genCheckFP(void){
 	}
 }
 
+// Bytes a memory op of the given type touches from its address (in r3):
+//   unaligned ops may reach into the next element
+static int memSpan(memType type, int count){
+	switch(type){
+		case MEM_LB: case MEM_LBU: case MEM_SB:
+			return count;
+		case MEM_LH: case MEM_LHU: case MEM_SH:
+			return count*2;
+		case MEM_LD: case MEM_LDC1: case MEM_LLD:
+		case MEM_SD: case MEM_SDC1: case MEM_SCD:
+			return count*8;
+		case MEM_ULD: case MEM_USD:
+		case MEM_LDL: case MEM_LDR: case MEM_SDL: case MEM_SDR:
+			return count*8 + 7;
+		case MEM_ULW: case MEM_USW:
+		case MEM_LWL: case MEM_LWR: case MEM_SWL: case MEM_SWR:
+			return count*4 + 3;
+		default:
+			return count*4;
+	}
+}
+
+// A store to a run-time address (in r3) of span bytes may have overwritten
+//   recompiled code: free it. The register cache is flushed.
+static void genCheckMemory(int span){
+	PowerPC_instr ppc;
+	flushRegisters();
+	GEN_LI(ppc, R4, span);
+	set_next_dst(ppc);
+	GEN_B(ppc, add_jump(&invalidate_range, 1, 1), 0, 1);
+	set_next_dst(ppc);
+	GEN_LWZ(ppc, R0, DYNAOFF_LR, R1);
+	set_next_dst(ppc);
+	GEN_MTLR(ppc, R0);
+	set_next_dst(ppc);
+}
+
+// The same for a store to a constant address (also in r3): only calls out
+//   when the page has recompiled code, and keeps the register cache
+static void genCheckMemoryConst(unsigned int constant, int span){
+	PowerPC_instr ppc;
+	int skip_id = -1;
+	PowerPC_instr* preCall = NULL;
+#ifdef HW_RVL
+	unsigned int page = ((constant & 0x1FFFFFFF) | 0x80000000) >> 12;
+	unsigned int last = (((constant + span - 1) & 0x1FFFFFFF) | 0x80000000) >> 12;
+	if(page == last){
+		// invalid_code[page] is nonzero while the page has no code (it is
+		//   cleared for both the KSEG0 and KSEG1 pages when code is compiled)
+		char* inv = (char*)INVCODE_LO + page;
+		GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(inv));
+		set_next_dst(ppc);
+		GEN_LBZ(ppc, R0, extractLower16(inv), DYNAREG_TEMP);
+		set_next_dst(ppc);
+		GEN_CMPI(ppc, CR0, R0, 0);
+		set_next_dst(ppc);
+		skip_id = add_jump_special(0);
+		GEN_BNE(ppc, CR0, skip_id, 0, 0);
+		set_next_dst(ppc);
+		preCall = get_curr_dst();
+	}
+#endif
+	GEN_LI(ppc, R4, span);
+	set_next_dst(ppc);
+	// Saves and restores the volatile registers around invalidate_range
+	GEN_B(ppc, add_jump(&dyna_invalidate_saveall, 1, 1), 0, 1);
+	set_next_dst(ppc);
+	GEN_LWZ(ppc, R0, DYNAOFF_LR, R1);
+	set_next_dst(ppc);
+	GEN_MTLR(ppc, R0);
+	set_next_dst(ppc);
+	if(skip_id >= 0)
+		set_jump_special(skip_id, get_curr_dst() - preCall + 1);
+}
+
 #define check_memory() \
 { \
-	flushRegisters(); \
-	GEN_B(ppc, add_jump(&invalidate_func, 1, 1), 0, 1); \
-	set_next_dst(ppc); \
-	GEN_LWZ(ppc, R0, DYNAOFF_LR, R1); \
-	set_next_dst(ppc); \
-	GEN_MTLR(ppc, R0); \
-	set_next_dst(ppc); \
+	if(isConstant == 1) genCheckMemoryConst(constant, memSpan(type, count)); \
+	else genCheckMemory(memSpan(type, count)); \
 }
 
 static void genCallDynaMem(memType type, int count, int _rs, int _rt, short immed){
@@ -5604,17 +5664,23 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 		int inKSEG1 = constant >= 0xA0000000 && constant < 0xA0400000;
 	#endif
 		if(inKSEG0 || inKSEG1){
-			// Only drop the runtime range check for true constants
+			// Only drop the runtime range check for true constants (whose
+			//   last byte must be in RDRAM too)
 			if(isConstant == 1){
-				isVirtual = 0;
-				if(inKSEG0) isUncached = 0;
+				unsigned int last = constant + memSpan(type, count) - 1;
+				if(((last ^ constant) & 0xFF800000) == 0)
+					isVirtual = 0;
+				else
+					isConstant = 2; // Treat it as a run-time address
 			}
 		} else if(isConstant == 1)
 			isPhysical = 0;
 	}
 #endif
 
-	if(type < MEM_SW || type > MEM_SD)
+	// Every store may overwrite recompiled code (all the store types follow
+	//   MEM_SW), stores to constant KSEG0 addresses included
+	if(type < MEM_SW)
 		isUncached = 0;
 
 	int rs = mapRegister(_rs);
@@ -5627,8 +5693,8 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 	}
 
 #ifdef FASTMEM
-	int to_slow_id;
-	PowerPC_instr* ts_preCall;
+	int to_slow_id, to_slow_id2 = -1;
+	PowerPC_instr* ts_preCall, * ts_preCall2 = NULL;
 	if(isPhysical && isVirtual){
 		// If base in physical memory
 		GEN_XORIS(ppc, R0, R3, 0x8000);
@@ -5644,6 +5710,25 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 		GEN_BNE(ppc, CR0, to_slow_id, 0, 0);
 		set_next_dst(ppc);
 		ts_preCall = get_curr_dst();
+		// Several elements (or an unaligned one): the last byte must be in
+		//   RDRAM too
+		int span = memSpan(type, count);
+		if(count > 1 || (span & (span - 1))){
+			GEN_ADDI(ppc, R0, R3, span - 1);
+			set_next_dst(ppc);
+			GEN_XORIS(ppc, R0, R0, 0x8000);
+			set_next_dst(ppc);
+	#ifdef USE_EXPANSION
+			GEN_ANDIS(ppc, R0, R0, 0xDF80);
+	#else
+			GEN_ANDIS(ppc, R0, R0, 0xDFC0);
+	#endif
+			set_next_dst(ppc);
+			to_slow_id2 = add_jump_special(0);
+			GEN_BNE(ppc, CR0, to_slow_id2, 0, 0);
+			set_next_dst(ppc);
+			ts_preCall2 = get_curr_dst();
+		}
 	}
 
 	if(isPhysical){
@@ -6145,48 +6230,42 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					break;
 				}
 				case MEM_SC:
-				{
-					void* address = &rdramb[constant & 0xFFFFFC];
-					int rt = mapRegister(_rt);
-					GEN_LWZ(ppc, R0, SDAREL(llbit), R13);
-					set_next_dst(ppc);
-					GEN_CMPLI(ppc, CR2, R0, 0);
-					set_next_dst(ppc);
-					GEN_BEQ(ppc, CR2, 6, 0, 0);
-					set_next_dst(ppc);
-					GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
-					set_next_dst(ppc);
-					GEN_STWU(ppc, rt, extractLower16(address), DYNAREG_TEMP);
-					set_next_dst(ppc);
-					if(isUncached) check_memory();
-					GEN_MFCR(ppc, DYNAREG_TEMP);
-					set_next_dst(ppc);
-					GEN_RLWINM(ppc, mapRegisterNew(_rt, 0), DYNAREG_TEMP, 10, 31, 31);
-					set_next_dst(ppc);
-					GEN_STW(ppc, DYNAREG_ZERO, SDAREL(llbit), R13);
-					set_next_dst(ppc);
-					break;
-				}
 				case MEM_SCD:
 				{
-					void* address = &rdramb[constant & 0xFFFFF8];
-					RegMapping rt = mapRegister64(_rt);
+					// rt = llbit; if llbit, store rt (CR2, being
+					//   callee-saved, survives the code check's call).
+					//   The store is skipped by a branch patched to the
+					//   rt writeback: the check keeps the register cache,
+					//   so both paths leave it in the same state
+					void* address = &rdramb[constant & (type == MEM_SC ? 0xFFFFFC : 0xFFFFF8)];
+					RegMapping rt;
+					if(type == MEM_SC){ rt.lo = mapRegister(_rt); rt.hi = -1; }
+					else rt = mapRegister64(_rt);
 					GEN_LWZ(ppc, R0, SDAREL(llbit), R13);
 					set_next_dst(ppc);
 					GEN_CMPLI(ppc, CR2, R0, 0);
 					set_next_dst(ppc);
-					GEN_BEQ(ppc, CR2, 7, 0, 0);
+					int sc_id = add_jump_special(0);
+					GEN_BEQ(ppc, CR2, sc_id, 0, 0);
 					set_next_dst(ppc);
+					PowerPC_instr* sc_pre = get_curr_dst();
 					GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(address));
 					set_next_dst(ppc);
-					GEN_STWU(ppc, rt.hi, extractLower16(address), DYNAREG_TEMP);
-					set_next_dst(ppc);
-					GEN_STW(ppc, rt.lo, 4, DYNAREG_TEMP);
-					set_next_dst(ppc);
+					if(type == MEM_SC){
+						GEN_STWU(ppc, rt.lo, extractLower16(address), DYNAREG_TEMP);
+						set_next_dst(ppc);
+					} else {
+						GEN_STWU(ppc, rt.hi, extractLower16(address), DYNAREG_TEMP);
+						set_next_dst(ppc);
+						GEN_STW(ppc, rt.lo, 4, DYNAREG_TEMP);
+						set_next_dst(ppc);
+					}
 					if(isUncached) check_memory();
+					set_jump_special(sc_id, get_curr_dst() - sc_pre + 1);
+					int rtn = mapRegisterNew(_rt, 0);
 					GEN_MFCR(ppc, DYNAREG_TEMP);
 					set_next_dst(ppc);
-					GEN_RLWINM(ppc, mapRegisterNew(_rt, 0), DYNAREG_TEMP, 10, 31, 31);
+					GEN_RLWINM(ppc, rtn, DYNAREG_TEMP, 10, 31, 31);
 					set_next_dst(ppc);
 					GEN_STW(ppc, DYNAREG_ZERO, SDAREL(llbit), R13);
 					set_next_dst(ppc);
@@ -6822,46 +6901,46 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 					break;
 				}
 				case MEM_SC:
-				{
-					int rt = mapRegister(_rt);
-					GEN_LWZ(ppc, R0, SDAREL(llbit), R13);
-					set_next_dst(ppc);
-					GEN_CMPLI(ppc, CR2, R0, 0);
-					set_next_dst(ppc);
-					GEN_BEQ(ppc, CR2, 6, 0, 0);
-					set_next_dst(ppc);
-					GEN_RLWINM(ppc, DYNAREG_TEMP, R3, 0, 8, 29);
-					set_next_dst(ppc);
-					GEN_STWUX(ppc, rt, DYNAREG_TEMP, DYNAREG_RDRAM);
-					set_next_dst(ppc);
-					if(isUncached) check_memory();
-					GEN_MFCR(ppc, DYNAREG_TEMP);
-					set_next_dst(ppc);
-					GEN_RLWINM(ppc, mapRegisterNew(_rt, 0), DYNAREG_TEMP, 10, 31, 31);
-					set_next_dst(ppc);
-					GEN_STW(ppc, DYNAREG_ZERO, SDAREL(llbit), R13);
-					set_next_dst(ppc);
-					break;
-				}
 				case MEM_SCD:
 				{
-					RegMapping rt = mapRegister64(_rt);
+					// rt = llbit; if llbit, store rt. The code check
+					//   flushes the register cache: flush it before the
+					//   branch so that skipping the store leaves the
+					//   cache as the store path does (r3 stays fixed)
+					RegMapping rt;
+					if(isUncached){
+						flushRegisters();
+						mapRegisterFixed(R3);
+					}
+					if(type == MEM_SC){ rt.lo = mapRegister(_rt); rt.hi = -1; }
+					else rt = mapRegister64(_rt);
 					GEN_LWZ(ppc, R0, SDAREL(llbit), R13);
 					set_next_dst(ppc);
 					GEN_CMPLI(ppc, CR2, R0, 0);
 					set_next_dst(ppc);
-					GEN_BEQ(ppc, CR2, 7, 0, 0);
+					int sc_id = add_jump_special(0);
+					GEN_BEQ(ppc, CR2, sc_id, 0, 0);
 					set_next_dst(ppc);
-					GEN_RLWINM(ppc, DYNAREG_TEMP, R3, 0, 8, 28);
-					set_next_dst(ppc);
-					GEN_STWUX(ppc, rt.hi, DYNAREG_TEMP, DYNAREG_RDRAM);
-					set_next_dst(ppc);
-					GEN_STW(ppc, rt.lo, 4, DYNAREG_TEMP);
-					set_next_dst(ppc);
+					PowerPC_instr* sc_pre = get_curr_dst();
+					if(type == MEM_SC){
+						GEN_RLWINM(ppc, DYNAREG_TEMP, R3, 0, 8, 29);
+						set_next_dst(ppc);
+						GEN_STWUX(ppc, rt.lo, DYNAREG_TEMP, DYNAREG_RDRAM);
+						set_next_dst(ppc);
+					} else {
+						GEN_RLWINM(ppc, DYNAREG_TEMP, R3, 0, 8, 28);
+						set_next_dst(ppc);
+						GEN_STWUX(ppc, rt.hi, DYNAREG_TEMP, DYNAREG_RDRAM);
+						set_next_dst(ppc);
+						GEN_STW(ppc, rt.lo, 4, DYNAREG_TEMP);
+						set_next_dst(ppc);
+					}
 					if(isUncached) check_memory();
+					set_jump_special(sc_id, get_curr_dst() - sc_pre + 1);
+					int rtn = mapRegisterNew(_rt, 0);
 					GEN_MFCR(ppc, DYNAREG_TEMP);
 					set_next_dst(ppc);
-					GEN_RLWINM(ppc, mapRegisterNew(_rt, 0), DYNAREG_TEMP, 10, 31, 31);
+					GEN_RLWINM(ppc, rtn, DYNAREG_TEMP, 10, 31, 31);
 					set_next_dst(ppc);
 					GEN_STW(ppc, DYNAREG_ZERO, SDAREL(llbit), R13);
 					set_next_dst(ppc);
@@ -7039,6 +7118,8 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 
 		int ts_callSize = get_curr_dst() - ts_preCall;
 		set_jump_special(to_slow_id, ts_callSize+1);
+		if(to_slow_id2 >= 0)
+			set_jump_special(to_slow_id2, get_curr_dst() - ts_preCall2 + 1);
 	}
 #endif // FASTMEM
 

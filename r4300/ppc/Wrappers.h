@@ -66,6 +66,8 @@ int dyna_update_count(unsigned int pc);
 #endif
 unsigned int dyna_check_cop1_unusable(unsigned int pc, int isDelaySlot);
 void invalidate_func(unsigned int addr);
+void invalidate_range(unsigned int addr, unsigned int size);
+void invalidate_phys_range(unsigned int paddr, unsigned int size);
 unsigned int dyna_mem(unsigned int addr, unsigned int value, int count,
                       memType type, unsigned int pc, int isDelaySlot);
 

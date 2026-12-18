@@ -481,6 +481,9 @@ void gDPSetBlendColor( u32 r, u32 g, u32 b, u32 a )
 	gDP.blendColor.b = GXcastu8f32( b );
 	gDP.blendColor.a = GXcastu8f32( a );
 
+	// The alpha compare threshold (G_AC_THRESHOLD) is the blend alpha
+	gDP.changed |= CHANGED_ALPHACOMPARE;
+
 #ifdef DEBUG
 	DebugMsg( DEBUG_HIGH | DEBUG_HANDLED, "gDPSetBlendColor( %i, %i, %i, %i );\n",
 		r, g, b, a );
@@ -619,6 +622,9 @@ void gDPLoadTile( u32 tile, u32 uls, u32 ult, u32 lrs, u32 lrt )
 
 	if (gDP.loadTile->line == 0)
 		return;
+	// An inverted rectangle loads nothing (and would wrap the sizes below)
+	if ((gDP.loadTile->lrs < gDP.loadTile->uls) || (gDP.loadTile->lrt < gDP.loadTile->ult))
+		return;
 
 	address = gDP.textureImage.address + gDP.loadTile->ult * gDP.textureImage.bpl + (gDP.loadTile->uls << gDP.textureImage.size >> 1);
 	dest = &TMEM[gDP.loadTile->tmem];
@@ -626,8 +632,19 @@ void gDPLoadTile( u32 tile, u32 uls, u32 ult, u32 lrs, u32 lrt )
 	height = gDP.loadTile->lrt - gDP.loadTile->ult + 1;
 	src = &RDRAM[address];
 
-	if (((address + height * bpl) > RDRAMSize) ||
-		(((gDP.loadTile->tmem << 3) + bpl * height) > 4096)) // Stay within TMEM
+	// Line given for 32-bit is half what it seems it should since they split the
+	// high and low words. I'm cheating by putting them together.
+	if (gDP.loadTile->size == G_IM_SIZ_32b)
+		line = gDP.loadTile->line << 1;
+	else
+		line = gDP.loadTile->line;
+
+	// The copy steps through RDRAM by the image's stride and through TMEM by
+	//   line qwords, and the interleave touches a whole line
+	u64 srcEnd = (u64)address + (u64)(height - 1) * gDP.textureImage.bpl + bpl;
+	u64 destEnd = ((u64)gDP.loadTile->tmem + (u64)(height - 1) * line) * 8 + max( bpl, line * 8 );
+	if ((address >= RDRAMSize) || (srcEnd > RDRAMSize) ||
+		(destEnd > 4096)) // Stay within TMEM
 	{
 #ifdef DEBUG
 		DebugMsg( DEBUG_HIGH | DEBUG_ERROR | DEBUG_TEXTURE, "// Attempting to load texture tile out of range\n" );
@@ -654,20 +671,12 @@ void gDPLoadTile( u32 tile, u32 uls, u32 ult, u32 lrs, u32 lrt )
 		}
 	}
 
-	// Line given for 32-bit is half what it seems it should since they split the
-	// high and low words. I'm cheating by putting them together.
 	void (*Interleave)( void *mem, u32 numDWords );
 
 	if (gDP.loadTile->size == G_IM_SIZ_32b)
-	{
-		line = gDP.loadTile->line << 1;
 		Interleave = QWordInterleave;
-	}
 	else
-	{
-		line = gDP.loadTile->line;
 		Interleave = DWordInterleave;
-	}
 
 	for (y = 0; y < height; y++)
 	{
@@ -887,6 +896,9 @@ void gDPSetConvert( s32 k0, s32 k1, s32 k2, s32 k3, s32 k4, s32 k5 )
 	gDP.convert.k3 = (k3 << (32 - 9) >> (32 - 10)) + 1;
 	gDP.convert.k4 = k4;
 	gDP.convert.k5 = k5;
+
+	// K4 and K5 are combiner constants
+	gDP.changed |= CHANGED_COMBINE_COLORS;
 }
 
 void gDPSetKeyR( u32 cR, u32 sR, u32 wR )
@@ -894,6 +906,9 @@ void gDPSetKeyR( u32 cR, u32 sR, u32 wR )
 	gDP.key.center.r = GXcastu8f32( cR );
 	gDP.key.scale.r = GXcastu8f32( sR );
 	gDP.key.width.r = GXcastu8f32( wR );
+
+	// The key center and scale are combiner constants
+	gDP.changed |= CHANGED_COMBINE_COLORS;
 }
 
 void gDPSetKeyGB(u32 cG, u32 sG, u32 wG, u32 cB, u32 sB, u32 wB )
@@ -904,6 +919,8 @@ void gDPSetKeyGB(u32 cG, u32 sG, u32 wG, u32 cB, u32 sB, u32 wB )
 	gDP.key.center.b = GXcastu8f32( cB );
 	gDP.key.scale.b = GXcastu8f32( sB );
 	gDP.key.width.b = GXcastu8f32( wB );
+
+	gDP.changed |= CHANGED_COMBINE_COLORS;
 }
 
 void gDPTextureRectangle( f32 ulx, f32 uly, f32 lrx, f32 lry, s32 tile, f32 s, f32 t, f32 dsdx, f32 dtdy )

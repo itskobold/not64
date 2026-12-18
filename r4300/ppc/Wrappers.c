@@ -62,6 +62,11 @@ inline unsigned int dyna_run(PowerPC_func* func, PowerPC_instr* code){
 
 	end_section(TRAMP_SECTION);
 
+	// Funcs freed until this returns may be executing: defer their release
+	RecompCache_InJIT = 1;
+
+	// r30 is read (the func to run) and written (the func last run):
+	//   a single read-write operand, so the compiler can't split it
 	__asm__ volatile(
 		"mtctr  %4        \n"
 		"bl     1f        \n"
@@ -75,11 +80,13 @@ inline unsigned int dyna_run(PowerPC_func* func, PowerPC_instr* code){
 		"stw    0, 12(1)  \n"
 		"bctr             \n"
 		"2:               \n"
-		: "=r" (r3), "=r" (r30), "=r" (return_addr), "=r" (link_branch)
-		: "r" (code), "r" (r29), "r" (r30), "r" (r31)
+		: "=r" (r3), "+r" (r30), "=&r" (return_addr), "=&r" (link_branch)
+		: "r" (code), "r" (r29), "r" (r31)
 		: "r0", "r28", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
 		  "fr0", "fr1", "fr2", "fr3", "fr4", "fr5", "fr6", "fr7", "fr8", "fr9", "fr10", "fr11", "fr12", "fr13",
 		  "lr", "ctr", "cr0", "cr1", "cr2", "cr3", "cr4", "cr5", "cr6", "cr7", "ca", "memory");
+
+	RecompCache_InJIT = 0;
 
 	last_func = r30;
 	link_branch = link_branch == return_addr ? NULL : link_branch - 1;
@@ -88,6 +95,7 @@ inline unsigned int dyna_run(PowerPC_func* func, PowerPC_instr* code){
 }
 
 void dynarec(unsigned int address){
+	int bad_fetches = 0;
 	while(!stop){
 		refresh_stat();
 		
@@ -99,21 +107,40 @@ void dynarec(unsigned int address){
 		DEBUG_print(txtbuffer, DBG_USBGECKO);
 		*/
 		if(!paddr){
+			// The fetch raised a TLB exception: run its handler instead
+			//   (which is in KSEG0, so it always translates)
 			link_branch = NULL;
 			address = interp_addr;
 			dst_block = blocks_get(address>>12); 
 			paddr = update_invalid_addr(address);
+			if(!paddr){
+				// Never run whatever is at physical address 0
+				end_section(TRAMP_SECTION);
+				if(++bad_fetches >= 3){
+					DEBUG_print("dynarec: can't translate the PC\n", DBG_USBGECKO);
+					stop = 1;
+					break;
+				}
+				address = interp_addr;
+				continue;
+			}
 		}
+		bad_fetches = 0;
 		
 		if(!dst_block){
 			/*sprintf(txtbuffer, "block at %08x doesn't exist\n", address&~0xFFF);
 			DEBUG_print(txtbuffer, DBG_USBGECKO);*/
 			dst_block = calloc(1, sizeof(PowerPC_block));
+			if(!dst_block) abort();
 			blocks_set(address>>12, dst_block);
 			dst_block->start_address = address & ~0xFFF;
 			dst_block->end_address   = (address & ~0xFFF) + 0x1000;
 			init_block(dst_block);
-		} else if(invalid_code_get(address>>12)){
+		} else if(invalid_code_get(address>>12) ||
+		          (IS_TLB_ADDR(address) &&
+		           dst_block->phys_page != (paddr & ~0xFFF))){
+			// Invalidated, or a TLB-mapped page that now maps other memory
+			//   than its code was compiled from (TLBWI/TLBWR)
 			invalidate_block(dst_block);
 		}
 
@@ -154,6 +181,8 @@ void dynarec(unsigned int address){
 		clear_freed_funcs();
 		
 		interp_addr = address = dyna_run(func, code);
+		// Release what was freed while the code ran (and keep from linking it)
+		RecompCache_FlushPending();
 
 		if(!noCheckInterrupt){
 			last_addr = interp_addr;
@@ -226,10 +255,48 @@ static void invalidate_one(unsigned int addr){
 }
 
 // Free any recompiled code at addr, under both its KSEG0 and KSEG1 aliases
+//   and any TLB-mapped virtual page compiled from the same physical memory
 void invalidate_func(unsigned int addr){
 	invalidate_one(addr);
-	if(addr >= 0x80000000 && addr < 0xC0000000)
+	if(addr >= 0x80000000 && addr < 0xC0000000){
 		invalidate_one(addr ^ 0x20000000);
+		invalidate_phys_aliases(addr, addr + 1);
+	}
+}
+
+// Free any recompiled code overlapping [addr, addr+size): for stores of
+//   several consecutive words
+void invalidate_range(unsigned int addr, unsigned int size){
+	unsigned int a, end = addr + size;
+	if(size <= 4){
+		invalidate_func(addr);
+		if(((addr + size - 1) ^ addr) & ~3)
+			invalidate_func(addr + size - 1);
+		return;
+	}
+	for(a = addr & ~3; a < end; a += 4)
+		invalidate_func(a);
+}
+
+// Free the recompiled code for a range of physical RDRAM (e.g. DMA'd into):
+//   whole pages at once, under KSEG0, KSEG1 and any TLB-mapped alias
+void invalidate_phys_range(unsigned int paddr, unsigned int size){
+	unsigned int start, end, page;
+	if(!size) return;
+	start = (paddr & 0x1FFFFFFF) | 0x80000000;
+	end = start + size;
+	if(end < start || end > 0xA0000000) end = 0xA0000000; // past KSEG0
+	for(page = start & ~0xFFF; page < end; page += 0x1000){
+		unsigned int rlo = start > page ? start : page;
+		unsigned int rhi = end < page + 0x1000 ? end : page + 0x1000;
+		// KSEG0, then KSEG1
+		if(!invalid_code_get(page>>12))
+			free_funcs_in_range(blocks_get(page>>12), rlo, rhi);
+		if(!invalid_code_get((page^0x20000000)>>12))
+			free_funcs_in_range(blocks_get((page^0x20000000)>>12),
+			                    rlo^0x20000000, rhi^0x20000000);
+		invalidate_phys_aliases(rlo, rhi);
+	}
 }
 
 // A store of size bytes to vaddr landed at paddr (the TLB-translated address,

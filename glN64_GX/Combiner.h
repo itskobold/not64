@@ -173,7 +173,9 @@ struct CombinerOp
 struct CombinerStage
 {
 	int numOps;
-	CombinerOp op[6];
+	// A cycle simplifies to at most 4 ops; merging a second cycle's ops onto
+	//   the first can add 3 more
+	CombinerOp op[8];
 };
 
 struct Combiner
@@ -304,9 +306,13 @@ extern DWORD64 ACEncodeC[];
 extern DWORD64 ACEncodeD[];
 #endif
 
+// Compile-time modes that the compiled combiner depends on, besides the mux
+#define COMBINER_KEY_2CYCLE	1
+
 struct CachedCombiner
 {
 	gDPCombine combine;
+	u32 key;	// COMBINER_KEY_*
 
 	void *compiled;
 	CachedCombiner *left, *right;

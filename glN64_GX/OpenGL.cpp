@@ -56,6 +56,9 @@
 #include "gDP.h"
 #include "Textures.h"
 #include "Combiner.h"
+#ifdef __GX__
+#include "TEV_combiner.h"
+#endif
 #include "VI.h"
 
 #ifndef GL_BGR
@@ -629,6 +632,16 @@ void OGL_UpdateDepthUpdate()
 #endif // __GX__
 }
 
+#ifdef __GX__
+// An empty or inverted scissor rectangle would wrap to a huge one
+static void OGL_GXsetScissor( float ulx, float uly, float lrx, float lry )
+{
+	if (lrx < ulx) lrx = ulx;
+	if (lry < uly) lry = uly;
+	GX_SetScissor((u32) ulx,(u32) uly,(u32) (lrx - ulx),(u32) (lry - uly));
+}
+#endif // __GX__
+
 void OGL_UpdateStates()
 {
 #ifdef __GX__
@@ -645,6 +658,9 @@ void OGL_UpdateStates()
 		else
 			glDisable( GL_FOG );
 #else // !__GX__
+		// Linear in the depth value even under a perspective projection:
+		//   GXcombW makes the depth the N64's z/w (see gSPProcessVertex),
+		//   which is what the N64 fog is linear in
 		if ((gSP.geometryMode & G_FOG) && OGL.fog)
 			OGL.GXfogType = GX_FOG_ORTHO_LIN;
 		else
@@ -654,6 +670,15 @@ void OGL_UpdateStates()
 
 		gSP.changed &= ~CHANGED_GEOMETRYMODE;
 	}
+
+#ifdef __GX__
+	// gSPFogFactor changed the fog range
+	if (gSP.changed & CHANGED_FOGPOSITION)
+	{
+		OGL.GXupdateFog = true;
+		gSP.changed &= ~CHANGED_FOGPOSITION;
+	}
+#endif // __GX__
 
 #ifndef __GX__
 	if (gSP.geometryMode & G_ZBUFFER)
@@ -813,7 +838,7 @@ void OGL_UpdateStates()
 		float uly = max(OGL.GXorigY + gDP.scissor.uly * OGL.GXscaleY, 0);
 		float lrx = max(OGL.GXorigX + min(gDP.scissor.lrx * OGL.GXscaleX,OGL.GXwidth), 0);
 		float lry = max(OGL.GXorigY + min(gDP.scissor.lry * OGL.GXscaleY,OGL.GXheight), 0);
-		GX_SetScissor((u32) ulx,(u32) uly,(u32) (lrx - ulx),(u32) (lry - uly));
+		OGL_GXsetScissor(ulx, uly, lrx, lry);
 	}
 #endif // __GX__
 
@@ -831,6 +856,11 @@ void OGL_UpdateStates()
 		else
 			Combiner_SetCombine( gDP.combine.mux );
 	}
+#ifdef __GX__
+	// The Z texture stage is there only for primitive depth
+	else if (gDP.changed & CHANGED_RENDERMODE)
+		Update_TEV_combine_Ztex();
+#endif // __GX__
 
 	if (gDP.changed & CHANGED_COMBINE_COLORS)
 	{
@@ -968,8 +998,15 @@ void OGL_UpdateStates()
 					GXblendsrcfactor = GX_BL_ONE;
 					GXblenddstfactor = GX_BL_ZERO;
 					break;
-				case 0xC810: // Blends fog
-				case 0xC811: // Blends fog
+				case 0xC811: // Fog (G_RM_FOG_SHADE_A), then an opaque surface:
+				             // the second cycle is IN*A_IN + MEM*A_MEM, which
+				             // only blends at edges (coverage). The fog itself
+				             // is GX fog
+					GXblendmode = GX_BM_NONE;
+					GXblendsrcfactor = GX_BL_ONE;
+					GXblenddstfactor = GX_BL_ZERO;
+					break;
+				case 0xC810: // Fog, then a translucent surface: IN*A_IN + MEM*(1-A_IN)
 				case 0x0C18: // Standard interpolated blend
 				case 0x0C19: // Used for antialiasing
 				case 0x0050: // Standard interpolated blend
@@ -1000,11 +1037,10 @@ void OGL_UpdateStates()
 
 		if (gDP.otherMode.cycleType == G_CYC_FILL)
 		{
-//			glBlendFunc( GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA );
-//			glEnable( GL_BLEND );
-			GXblendmode = GX_BM_BLEND;
-			GXblendsrcfactor = GX_BL_SRCALPHA;
-			GXblenddstfactor = GX_BL_INVSRCALPHA;
+			// Fill mode writes the fill color: the blender is bypassed
+			GXblendmode = GX_BM_NONE;
+			GXblendsrcfactor = GX_BL_ONE;
+			GXblenddstfactor = GX_BL_ZERO;
 		}
 		GX_SetBlendMode(GXblendmode, GXblendsrcfactor, GXblenddstfactor, GX_LO_CLEAR); 
 		GX_SetColorUpdate(GX_ENABLE);
@@ -1022,11 +1058,27 @@ void OGL_UpdateStates()
 	gSP.changed &= CHANGED_TEXTURE | CHANGED_MATRIX;
 }
 
+// Whether OGL_UpdateStates has anything to do. The texture changes stay set
+//   while the combiner samples no texture (for when one does), and
+//   CHANGED_MATRIX is for vertex processing: neither is a reason to run it
+//   for every triangle
+static inline bool OGL_StatesChanged()
+{
+	u32 dpMask = ~0u;
+	u32 spMask = ~(u32)CHANGED_MATRIX;
+	if (!combiner.usesT0 && !combiner.usesT1)
+	{
+		dpMask &= ~(u32)(CHANGED_TILE | CHANGED_TMEM);
+		spMask &= ~(u32)CHANGED_TEXTURE;
+	}
+	return (gDP.changed & dpMask) || (gSP.changed & spMask);
+}
+
 void OGL_AddTriangle( SPVertex *vertices, int v0, int v1, int v2 )
 {
 	int v[] = { v0, v1, v2 };
 
-	if (gSP.changed || gDP.changed)
+	if (OGL_StatesChanged())
 		OGL_UpdateStates();
 
 //	Playing around with lod fraction junk...
@@ -1111,7 +1163,7 @@ void OGL_AddTriangle( SPVertex *vertices, int v0, int v1, int v2 )
 
 		if (combiner.usesT1)
 		{
-			if (cache.current[0]->frameBufferTexture)
+			if (cache.current[1]->frameBufferTexture)
 			{
 				OGL.vertices[OGL.numVertices].s1 = (cache.current[1]->offsetS + (vertices[v[i]].s * cache.current[1]->shiftScaleS * gSP.texture.scales - gSP.textureTile[1]->fuls)) * cache.current[1]->scaleS;
 #ifndef __GX__
@@ -1256,7 +1308,7 @@ void OGL_DrawLine( SPVertex *vertices, int v0, int v1, float width )
 
 	GLcolor color;
 
-	if (gSP.changed || gDP.changed)
+	if (OGL_StatesChanged())
 		OGL_UpdateStates();
 
 #ifndef __GX__
@@ -1315,25 +1367,33 @@ void OGL_DrawLine( SPVertex *vertices, int v0, int v1, float width )
 	}
 
 	//set vertex description here
+	// The combiner's texgens read TEX0 and TEX1 (as for triangles), the Z
+	//   texture TEX2
 	GX_ClearVtxDesc();
 	GX_SetVtxDesc(GX_VA_PTNMTXIDX, GX_PNMTX0);
 	GX_SetVtxDesc(GX_VA_TEX2MTXIDX, GX_TEXMTX0);
 	GX_SetVtxDesc(GX_VA_POS, GX_DIRECT);
 	GX_SetVtxDesc(GX_VA_CLR0, GX_DIRECT);
+	GX_SetVtxDesc(GX_VA_TEX0, GX_DIRECT);
+	GX_SetVtxDesc(GX_VA_TEX1, GX_DIRECT);
 	GX_SetVtxDesc(GX_VA_TEX2, GX_DIRECT);
 	//set vertex attribute formats here
 	GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_POS, GX_POS_XYZ, GX_F32, 0);
 	GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
+	GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_TEX0, GX_TEX_ST, GX_F32, 0);
+	GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_TEX1, GX_TEX_ST, GX_F32, 0);
 	GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_TEX2, GX_TEX_ST, GX_F32, 0);
 	GX_Begin(GX_LINES, GX_VTXFMT0, 2);
 		for (int i = 0; i < 2; i++)
 		{
+			// The line's own vertices (OGL.vertices holds the last triangles')
+			SPVertex *vtx = &vertices[v[i]];
 			if(OGL.GXuseCombW)
-				GX_Position3f32( OGL.vertices[i].x, OGL.vertices[i].y, -OGL.vertices[i].w );
+				GX_Position3f32( vtx->x, vtx->y, -vtx->w );
 			else
 			{
-				invW = (OGL.vertices[i].w != 0) ? 1/OGL.vertices[i].w : 0.0f;
-				GX_Position3f32( OGL.vertices[i].x*invW, OGL.vertices[i].y*invW, OGL.vertices[i].z*invW );
+				invW = (vtx->w != 0) ? 1/vtx->w : 0.0f;
+				GX_Position3f32( vtx->x*invW, vtx->y*invW, vtx->z*invW );
 			}
 			color.r = vertices[v[i]].r;
 			color.g = vertices[v[i]].g;
@@ -1345,6 +1405,8 @@ void OGL_DrawLine( SPVertex *vertices, int v0, int v1, float width )
 			GXcol.b = GXcastf32u8(color.b);
 			GXcol.a = GXcastf32u8(color.a);
 			GX_Color4u8(GXcol.r, GXcol.g, GXcol.b, GXcol.a); 
+			GX_TexCoord2f32(0.0f,0.0f);
+			GX_TexCoord2f32(0.0f,0.0f);
 			GX_TexCoord2f32(0.0f,0.0f);
 		}
 	GX_End();
@@ -1410,28 +1472,41 @@ void OGL_DrawRect( int ulx, int uly, int lrx, int lry, float *color )
 	GX_SetVtxDesc(GX_VA_TEX2MTXIDX, GX_TEXMTX0);
 	GX_SetVtxDesc(GX_VA_POS, GX_DIRECT);
 	GX_SetVtxDesc(GX_VA_CLR0, GX_DIRECT);
+	// The combiner's texgens read TEX0 and TEX1 (as for triangles)
+	GX_SetVtxDesc(GX_VA_TEX0, GX_DIRECT);
+	GX_SetVtxDesc(GX_VA_TEX1, GX_DIRECT);
 	GX_SetVtxDesc(GX_VA_TEX2, GX_DIRECT);
 
 	//set vertex attribute formats here
 	GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_POS, GX_POS_XYZ, GX_F32, 0);
 	GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
+	GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_TEX0, GX_TEX_ST, GX_F32, 0);
+	GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_TEX1, GX_TEX_ST, GX_F32, 0);
 	GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_TEX2, GX_TEX_ST, GX_F32, 0);
 	GX_Begin(GX_QUADS, GX_VTXFMT0, 4);	//TODO: This may fail for G_ZS_PRIM... log and fix, maybe with guOrtho
 //		GX_Position3f32( ulx, uly, (gDP.otherMode.depthSource == G_ZS_PRIM) ? gDP.primDepth.z : gSP.viewport.nearz );
 		GX_Position3f32( ulx, uly, gSP.viewport.nearz );
 		GX_Color4u8(GXcol.r, GXcol.g, GXcol.b, GXcol.a); 
 		GX_TexCoord2f32(0.0f,0.0f);
+		GX_TexCoord2f32(0.0f,0.0f);
+		GX_TexCoord2f32(0.0f,0.0f);
 //		GX_Position3f32( lrx, uly, (gDP.otherMode.depthSource == G_ZS_PRIM) ? gDP.primDepth.z : gSP.viewport.nearz );
 		GX_Position3f32( lrx, uly, gSP.viewport.nearz );
 		GX_Color4u8(GXcol.r, GXcol.g, GXcol.b, GXcol.a); 
+		GX_TexCoord2f32(0.0f,0.0f);
+		GX_TexCoord2f32(0.0f,0.0f);
 		GX_TexCoord2f32(0.0f,0.0f);
 //		GX_Position3f32( lrx, lry, (gDP.otherMode.depthSource == G_ZS_PRIM) ? gDP.primDepth.z : gSP.viewport.nearz );
 		GX_Position3f32( lrx, lry, gSP.viewport.nearz );
 		GX_Color4u8(GXcol.r, GXcol.g, GXcol.b, GXcol.a); 
 		GX_TexCoord2f32(0.0f,0.0f);
+		GX_TexCoord2f32(0.0f,0.0f);
+		GX_TexCoord2f32(0.0f,0.0f);
 //		GX_Position3f32( ulx, lry, (gDP.otherMode.depthSource == G_ZS_PRIM) ? gDP.primDepth.z : gSP.viewport.nearz );
 		GX_Position3f32( ulx, lry, gSP.viewport.nearz );
 		GX_Color4u8(GXcol.r, GXcol.g, GXcol.b, GXcol.a); 
+		GX_TexCoord2f32(0.0f,0.0f);
+		GX_TexCoord2f32(0.0f,0.0f);
 		GX_TexCoord2f32(0.0f,0.0f);
 	GX_End();
 
@@ -1468,7 +1543,7 @@ void OGL_DrawTexturedRect( float ulx, float uly, float lrx, float lry, float uls
 	float uly1 = max(OGL.GXorigY + gDP.scissor.uly * OGL.GXscaleY, 0);
 	float lrx1 = max(OGL.GXorigX + min(gDP.scissor.lrx * OGL.GXscaleX,OGL.GXwidth), 0);
 	float lry1 = max(OGL.GXorigY + min(gDP.scissor.lry * OGL.GXscaleY,OGL.GXheight), 0);
-	GX_SetScissor((u32) ulx1,(u32) uly1,(u32) (lrx1 - ulx1),(u32) (lry1 - uly1));
+	OGL_GXsetScissor(ulx1, uly1, lrx1, lry1);
 	GX_SetCullMode (GX_CULL_NONE);
 	Mtx44 GXprojection;
 	guOrtho(GXprojection, 0, VI.height, 0, VI.width, 1.0f, -1.0f);
@@ -1995,6 +2070,31 @@ void OGL_GXinitDlist()
 	//Note: gx.h has GX_CLIP_ENABLE and GX_CLIP_DISABLE backwards!!
 	GX_SetClipMode(GX_CLIP_ENABLE);
 //	GX_SetClipMode(GX_CLIP_DISABLE);
+
+	// GX state the menu and the OSD font change and the renderer relies on:
+	//   texture coordinates from the vertex's, the vertex color unlit,
+	//   unswapped channels, direct (not indirect) texturing
+	GX_SetTexCoordGen(GX_TEXCOORD0, GX_TG_MTX2x4, GX_TG_TEX0, GX_IDENTITY);
+	GX_SetTexCoordGen(GX_TEXCOORD1, GX_TG_MTX2x4, GX_TG_TEX1, GX_IDENTITY);
+	GX_SetTexCoordGen(GX_TEXCOORD2, GX_TG_MTX2x4, GX_TG_TEX2, GX_IDENTITY);
+	GX_SetChanCtrl(GX_COLOR0A0, GX_DISABLE, GX_SRC_VTX, GX_SRC_VTX, 0, GX_DF_NONE, GX_AF_NONE);
+	GX_SetTevSwapModeTable(GX_TEV_SWAP0, GX_CH_RED, GX_CH_GREEN, GX_CH_BLUE, GX_CH_ALPHA);
+	GX_SetTevSwapModeTable(GX_TEV_SWAP1, GX_CH_RED, GX_CH_RED, GX_CH_RED, GX_CH_ALPHA);
+	GX_SetTevSwapModeTable(GX_TEV_SWAP2, GX_CH_GREEN, GX_CH_GREEN, GX_CH_GREEN, GX_CH_ALPHA);
+	GX_SetTevSwapModeTable(GX_TEV_SWAP3, GX_CH_BLUE, GX_CH_BLUE, GX_CH_BLUE, GX_CH_ALPHA);
+	GX_SetNumIndStages(0);
+	for (int stage = GX_TEVSTAGE0; stage < GX_MAX_TEVSTAGE; stage++)
+	{
+		GX_SetTevSwapMode((u8) stage, GX_TEV_SWAP0, GX_TEV_SWAP0);
+		GX_SetTevDirect((u8) stage);
+	}
+
+	// The combiner, textures and render state must be bound again
+	Reset_TEV_combine();
+	gDP.changed |= CHANGED_COMBINE | CHANGED_COMBINE_COLORS | CHANGED_RENDERMODE |
+	               CHANGED_ALPHACOMPARE | CHANGED_SCISSOR | CHANGED_TILE | CHANGED_FOGCOLOR;
+	gSP.changed |= CHANGED_TEXTURE | CHANGED_VIEWPORT | CHANGED_GEOMETRYMODE;
+	OGL.GXupdateMtx = true;
 
 	//These are here temporarily until combining/blending is sorted out...
 	//Set PassColor TEV mode

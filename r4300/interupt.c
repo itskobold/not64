@@ -197,20 +197,32 @@ void add_interupt_event_count(int type, unsigned long count)
   add_interupt_event(type, (count - Count));
 }
 
-void remove_interupt_event()
+// next_interupt follows the head of the queue
+static void update_next_interupt(void)
 {
-  interupt_queue *aux = q->next;
-  if(q->type == SPECIAL_INT) {
-    SPECIAL_done = 1;
+  if (q == NULL) {
+    // Nothing is due (SPECIAL_INT normally keeps the queue from emptying)
+    next_interupt = 0xFFFFFFFF;
   }
-  queue_free(q);
-  q = aux;
-  if (q != NULL && (q->count > Count || (Count - q->count) < 0x80000000)) {
+  else if (q->count > Count || (Count - q->count) < 0x80000000) {
     next_interupt = q->count;
   }
   else {
     next_interupt = 0;
   }
+}
+
+void remove_interupt_event()
+{
+  interupt_queue *aux;
+  if (q == NULL) return;
+  aux = q->next;
+  if(q->type == SPECIAL_INT) {
+    SPECIAL_done = 1;
+  }
+  queue_free(q);
+  q = aux;
+  update_next_interupt();
 }
 
 unsigned long get_event(int type)
@@ -239,6 +251,8 @@ void remove_event(int type)
     aux = aux->next;
     queue_free(q);
     q = aux;
+    // The head changed: next_interupt still held the removed event's count
+    update_next_interupt();
     return;
   }
   while (aux->next != NULL && aux->next->type != type) {
@@ -263,6 +277,8 @@ void translate_event_queue(unsigned long base)
   }
   add_interupt_event_count(COMPARE_INT, Compare);
   add_interupt_event_count(SPECIAL_INT, 0);
+  // Count becomes base: the (translated) head is what's due next
+  next_interupt = q ? q->count : 0xFFFFFFFF;
 }
 
 // save the queue (for save states)
@@ -373,13 +389,12 @@ void gen_interupt()
     savestates_job &= ~LOADSTATE;
     return;
   }
+  if (q == NULL) {
+    update_next_interupt();
+    return;
+  }
   if (skip_jump) {
-    if (q->count > Count || (Count - q->count) < 0x80000000) {
-      next_interupt = q->count;
-    }
-    else {
-      next_interupt = 0;
-    }
+    update_next_interupt();
     interp_addr = skip_jump;
     last_addr = interp_addr;
     skip_jump=0;

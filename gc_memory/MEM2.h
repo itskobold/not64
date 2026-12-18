@@ -51,8 +51,10 @@
 #define TLBLUT_LO   (ROMCACHE_HI)
 #define TLBLUT_HI   (TLBLUT_LO + TLBLUT_SIZE)
 
-// We want 16MB for a Texture Cache
-#define TEXCACHE_SIZE (16*MB)
+// 12MB for a Texture Cache: this leaves about 4.9MB of MEM2 unclaimed for
+// libogc's own buffers (IOS, USB, Bluetooth: taken from the top of the MEM2
+// arena) and for malloc once MEM1 is full
+#define TEXCACHE_SIZE (12*MB)
 #define TEXCACHE_LO   (TLBLUT_HI)
 #define TEXCACHE_HI   (TEXCACHE_LO + TEXCACHE_SIZE)
 
@@ -105,6 +107,11 @@
 // 2 KB guards): the whole chain must end below MEM2_HI
 #if (2*KB + 2*XFB_SIZE + 2*KB + MEM2_USED_SIZE) > (0x933E0000-0x90000000)
 #error Too much MEM2 used!
+#endif
+// libogc allocates its IOS, USB and Bluetooth buffers downward from the top
+// of the MEM2 arena: keep at least 4MB for them
+#if (0x933E0000-0x90000000) - (2*KB + 2*XFB_SIZE + 2*KB + MEM2_USED_SIZE) < 4*MB
+#error Less than 4MB of MEM2 left for libogc
 #endif
 
 // Large ROM cache windows, for consoles with more MEM2.

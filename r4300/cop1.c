@@ -81,8 +81,9 @@ void DMTC1()
 void CTC1()
 {
    if (check_cop1_unusable()) return;
+   // Only the rounding mode, flags, enables, cause, C and FS bits exist
    if (rfs==31)
-     FCR31 = rrt32;
+     FCR31 = rrt32 & 0x0183FFFF;
    switch((FCR31 & 3))
      {
       case 0:

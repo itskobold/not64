@@ -39,7 +39,7 @@ extern float VILimit;
 #define AI_RDRAM_SIZE 0x400000
 #endif
 #define BUFFER_SIZE (DSP_STREAMBUFFER_SIZE * 64)
-static char buffer[BUFFER_SIZE];
+static char buffer[BUFFER_SIZE] ATTRIBUTE_ALIGN(32);	// DMA'd by the DSP
 static const char *end_ptr = buffer + BUFFER_SIZE;
 static char *write_ptr, *read_ptr;
 static int buffered;
@@ -121,9 +121,15 @@ EXPORT void CALL AiLenChanged(void)
 			} while (length > 0);
 		}
 		
-		if (scalePitch || Timers.vis > VILimit)
+		// No VI rate is measured yet at startup (0 Hz would stall the voice)
+		if ((scalePitch || Timers.vis > VILimit) && VILimit > 0.0f && Timers.vis > 0.0f) {
+			float f = (Timers.vis * freq) / VILimit;
+			// The range the plugin takes from games (see AiDacrateChanged)
+			if (f < 1000.0f) f = 1000.0f;
+			if (f > (float)MAX_FREQUENCY) f = (float)MAX_FREQUENCY;
 			// libogc-rice's AESND_SetVoiceFrequencyRatio(voice, f / DSP_DEFAULT_FREQ) is this
-			AESND_SetVoiceFrequency(voice, (Timers.vis * freq) / VILimit);
+			AESND_SetVoiceFrequency(voice, f);
+		}
 		
 		IRQ_Restore(level);
 	}

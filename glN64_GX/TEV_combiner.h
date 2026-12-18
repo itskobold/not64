@@ -26,7 +26,7 @@
 #define TEV_ONE			12	//Static
 #define TEV_ZERO		13	//Static
 
-#define TEV_MAX_CONST	5
+#define TEV_MAX_CONST	5	// TEV constants are 0..TEV_MAX_CONST-1
 #define TEV_MAX_STAGES	16
 
 struct TEVconstantRegs
@@ -84,5 +84,7 @@ TEVCombiner *Compile_TEV_combine( Combiner *color, Combiner *alpha );
 void BeginTextureUpdate_TEV_combine();
 void EndTextureUpdate_TEV_combine();
 void Set_TEV_combine( TEVCombiner *TEVcombiner );
+void Update_TEV_combine_Ztex();
+void Reset_TEV_combine();
 #endif
 

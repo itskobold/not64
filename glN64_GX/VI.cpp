@@ -249,14 +249,17 @@ void VI_GX_showFPS(){
 	if(showFPSonScreen)
 		write_font(15,35,caption, 1.0);
 #else
+	// The font changes GX state: only when there's text to draw
+	if(!showFPSonScreen)
+		return;
 	menu::IplFont::getInstance().drawInit(fontColor);
-	if(showFPSonScreen)
-		menu::IplFont::getInstance().drawString(15,35,caption, 1.0, false);
+	menu::IplFont::getInstance().drawString(15,35,caption, 1.0, false);
 #endif
 
 	//reset swap table from GUI/DEBUG
-//	GX_SetTevSwapModeTable(GX_TEV_SWAP0, GX_CH_RED, GX_CH_GREEN, GX_CH_BLUE, GX_CH_ALPHA);
+	GX_SetTevSwapModeTable(GX_TEV_SWAP0, GX_CH_RED, GX_CH_GREEN, GX_CH_BLUE, GX_CH_ALPHA);
 	GX_SetTevSwapMode(GX_TEVSTAGE0, GX_TEV_SWAP0, GX_TEV_SWAP0);
+	// The next display list binds the renderer's state again (OGL_GXinitDlist)
 }
 
 void VI_GX_showLoadIcon()
@@ -402,17 +405,19 @@ void VI_GX_showDEBUG()
 		for (i=0;i<DEBUG_TEXT_HEIGHT;i++)
 			write_font(10,(10*i+60),text[i], 0.5); 
 #else
+	// The font changes GX state: only when there's text to draw
+	if(!printToScreen)
+		return;
 	menu::IplFont::getInstance().drawInit(fontColor);
-	if(printToScreen)
-		for (i=0;i<DEBUG_TEXT_HEIGHT;i++)
-			menu::IplFont::getInstance().drawString(10,(10*i+60),text[i], 0.5, false); 
+	for (i=0;i<DEBUG_TEXT_HEIGHT;i++)
+		menu::IplFont::getInstance().drawString(10,(10*i+60),text[i], 0.5, false); 
 #endif
 
 	//Reset any stats in DEBUG_stats
 //	DEBUG_stats(8, "RecompCache Blocks Freed", STAT_TYPE_CLEAR, 1);
 
    //reset swap table from GUI/DEBUG
-//	GX_SetTevSwapModeTable(GX_TEV_SWAP0, GX_CH_RED, GX_CH_GREEN, GX_CH_BLUE, GX_CH_ALPHA);
+	GX_SetTevSwapModeTable(GX_TEV_SWAP0, GX_CH_RED, GX_CH_GREEN, GX_CH_BLUE, GX_CH_ALPHA);
 	GX_SetTevSwapMode(GX_TEVSTAGE0, GX_TEV_SWAP0, GX_TEV_SWAP0);
 }
 
@@ -655,6 +660,9 @@ void VI_GX_renderCpuFramebuffer()
 		GX_TexCoord2f32( 0.0f, v1 );
 	GX_End();
 
+	// The GPU samples FBtex until the quad is drawn: the free writes heap
+	//   metadata into it and the next allocation can reuse it
+	GX_DrawDone();
 	__lwp_heap_free(GXtexCache, FBtex);
 }
 

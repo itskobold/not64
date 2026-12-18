@@ -7,7 +7,11 @@ CC		=powerpc-eabi-gcc
 CXX		=powerpc-eabi-g++
 AS		=powerpc-eabi-as
 
-COMMON_FLAGS = -pipe -Ofast -Wall -Wno-multichar -mogc -mcpu=750 -meabi -msdata=data -mhard-float -flto=auto \
+# -O3, not -Ofast: -ffast-math (which -Ofast implies) breaks the IEEE-754
+# semantics (NaN, infinities, signed zeros) that the COP1 emulation and the
+# renderer's clipping rely on. It is enabled only for code where they can't
+# matter (FAST_MATH_OBJS, below).
+COMMON_FLAGS = -pipe -O3 -fno-math-errno -Wall -Wno-multichar -mogc -mcpu=750 -meabi -msdata=data -mhard-float -flto=auto \
 	  -DGEKKO -DNGC -DRELEASE -DMENU_V2 -DGLN64_GX \
 	  -DUSE_TLB_CACHE -DARAM_BLOCKCACHE -DARAM_TLBCACHE \
 	  -DPPC_DYNAREC -DUSE_RECOMP_CACHE -DFASTMEM -DNDEBUG \
@@ -97,7 +101,8 @@ OBJ_PPC		=r4300/ppc/MIPS-to-PPC.o \
 		r4300/ppc/Recompile.o \
 		r4300/ppc/Wrappers.o \
 		r4300/ppc/FuncTree.o \
-		r4300/ppc/Register-Cache.o
+		r4300/ppc/Register-Cache.o \
+		r4300/ppc/dyna_tramp.o
 
 OBJ_INPUT	=gc_input/main.o \
 		gc_input/controller-GC.o
@@ -175,7 +180,16 @@ else
 	export LD	:=	$(CXX)
 endif
 
+# Texture conversion and RSP audio: no NaNs or infinities to preserve
+FAST_MATH_OBJS	= glN64_GX/Textures.o rsp_hle/alist.o rsp_hle/alist_audio.o \
+		rsp_hle/alist_naudio.o rsp_hle/alist_nead.o
+$(FAST_MATH_OBJS): CFLAGS += -ffast-math
+$(FAST_MATH_OBJS): CXXFLAGS += -ffast-math
+
 all:	cube64-glN64.elf
+
+r4300/ppc/dyna_tramp.o:	r4300/ppc/dyna_tramp.s
+				$(CC) -x assembler-with-cpp $(CFLAGS) -c -o $@ $<
 
 menu/MenuResources.o:	menu/MenuResources.s
 				$(CC) -x assembler-with-cpp $(CFLAGS) -c -o $@ $<

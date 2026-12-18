@@ -297,14 +297,27 @@ CachedCombiner *Combiner_Compile( u64 mux )
 
 	if (numCycles == 2)
 	{
+		// The second color cycle can read the first alpha cycle's output
+		//   (COMBINED_ALPHA): merging the alpha cycles would lose it
+		bool colorReadsCombinedAlpha = false;
+		for (int i = 0; i < color.stage[1].numOps; i++)
+		{
+			CombinerOp *op = &color.stage[1].op[i];
+			if (op->param1 == COMBINED_ALPHA ||
+			    (op->op == INTER && (op->param2 == COMBINED_ALPHA || op->param3 == COMBINED_ALPHA)))
+				colorReadsCombinedAlpha = true;
+		}
+
 		// Attempt to merge the two stages into one
 		Combiner_MergeStages( &color );
-		Combiner_MergeStages( &alpha );
+		if (!colorReadsCombinedAlpha)
+			Combiner_MergeStages( &alpha );
 	}
 
 	CachedCombiner *cached = (CachedCombiner*)malloc( sizeof( CachedCombiner ) );
 
 	cached->combine.mux = combine.mux;
+	cached->key = (numCycles == 2) ? COMBINER_KEY_2CYCLE : 0;
 	cached->left = NULL;
 	cached->right = NULL;
 
@@ -445,18 +458,32 @@ DWORD64 Combiner_EncodeCombineMode( WORD saRGB0, WORD sbRGB0, WORD mRGB0, WORD a
 			((DWORD64)ACEncodeA[saA1] << 21) | ((DWORD64)ACEncodeB[sbA1] <<  3) | ((DWORD64)ACEncodeC[mA1] << 18) | ((DWORD64)ACEncodeD[aA1]     ));
 }
 
+// Order of the combiner cache: by mux, then by the modes it was compiled for
+static inline int Combiner_CompareKey( u64 mux, u32 key, CachedCombiner *c )
+{
+	if (mux != c->combine.mux)
+		return (mux < c->combine.mux) ? -1 : 1;
+	if (key != c->key)
+		return (key < c->key) ? -1 : 1;
+	return 0;
+}
+
 void Combiner_SelectCombine( u64 mux )
 {
 	CachedCombiner *current = combiner.root;
 	CachedCombiner *parent = current;
+	// The same mux compiles differently in 1 and 2 cycle mode
+	u32 key = (gDP.otherMode.cycleType == G_CYC_2CYCLE) ? COMBINER_KEY_2CYCLE : 0;
+	int cmp = 0;
 
 	while (current)
 	{
 		parent = current;
 
-		if (mux == current->combine.mux)
+		cmp = Combiner_CompareKey( mux, key, current );
+		if (cmp == 0)
 			break;
-		else if (mux < current->combine.mux)
+		else if (cmp < 0)
 			current = current->left;
 		else
 			current = current->right;
@@ -468,7 +495,7 @@ void Combiner_SelectCombine( u64 mux )
 
 		if (parent == NULL)
 			combiner.root = current;
-		else if (parent->combine.mux > current->combine.mux)
+		else if (cmp < 0)
 			parent->left = current;
 		else
 			parent->right = current;

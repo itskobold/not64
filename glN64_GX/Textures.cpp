@@ -399,7 +399,7 @@ const struct
 			{	GXGetUYVY8888_RGBA8,	GX_TF_RGBA8,	4,		2,			2048 }, // YUV
 			{	GXGetCI16RGBA_RGB5A3,	GX_TF_RGB5A3,	2,		2,			1024 }, // CI as I (FIXME)
 			{	GXGetIA88_IA8,			GX_TF_IA8,		2,		2,			2048 }, // IA
-			{	GXGetIA88_IA8,			GX_TF_RGBA8,	4,		2,			2048 }, // I
+			{	GXGetIA88_IA8,			GX_TF_IA8,		2,		2,			2048 }, // I (as IA: 2 bytes a texel)
 		},
 		{ // 32-bit
 			{	GXGetRGBA8888_RGBA8,	GX_TF_RGBA8,	4,		2,			1024 }, // RGBA
@@ -774,7 +774,12 @@ CachedTexture *TextureCache_AddTop()
 	}
 
 	CachedTexture *newtop = (CachedTexture*)malloc( sizeof( CachedTexture ) );
-//	memset( newtop, 0x00, sizeof( CachedTexture ) );
+	if (!newtop)
+	{
+		printf("Texture cache: out of memory\n");
+		abort();
+	}
+	memset( newtop, 0x00, sizeof( CachedTexture ) );
 
 #ifndef __GX__
 	glGenTextures( 1, &newtop->glName );
@@ -1230,9 +1235,9 @@ void TextureCache_Load( CachedTexture *texInfo )
 	dest = (u32*)malloc( texInfo->textureBytes );
 #else // !__GX__
 
-	GetTexel = imageFormat[gDP.otherMode.textureLUT][texInfo->size][texInfo->format].GetGX;
-	texInfo->GXtexfmt = imageFormat[gDP.otherMode.textureLUT][texInfo->size][texInfo->format].GXtexfmt;
-	GXsize = imageFormat[gDP.otherMode.textureLUT][texInfo->size][texInfo->format].GXsize;
+	GetTexel = imageFormat[texInfo->textureLUT][texInfo->size][texInfo->format].GetGX;
+	texInfo->GXtexfmt = imageFormat[texInfo->textureLUT][texInfo->size][texInfo->format].GXtexfmt;
+	GXsize = imageFormat[texInfo->textureLUT][texInfo->size][texInfo->format].GXsize;
 
 	//If realWidth or realHeight do not match the GX texture block size, then specify a compatible blocksize
 	int blockWidth = (GXsize == 1) ? 8 : 4;
@@ -1590,14 +1595,18 @@ void TextureCache_ActivateTexture( u32 t, CachedTexture *texture )
 
 	if (texture->GXtexture != NULL && !OGL.GXrenderTexRect) 
 	{
+		// GX takes 1..1024 (a size of 0 would wrap to 1024)
+		u32 w = texture->realWidth, h = texture->realHeight;
 		if (cache.enable2xSaI && !texture->frameBufferTexture)
-			GX_InitTexObj(&texture->GXtex, texture->GXtexture, (u16) texture->realWidth << 1, (u16) texture->realHeight << 1, texture->GXtexfmt, 
-				texture->clampS ? GX_CLAMP : GX_REPEAT, 
-				texture->clampT ? GX_CLAMP : GX_REPEAT, GX_FALSE); 
-		else
-			GX_InitTexObj(&texture->GXtex, texture->GXtexture, (u16) texture->realWidth, (u16) texture->realHeight, texture->GXtexfmt, 
-				texture->clampS ? GX_CLAMP : GX_REPEAT, 
-				texture->clampT ? GX_CLAMP : GX_REPEAT, GX_FALSE); 
+		{
+			w <<= 1;
+			h <<= 1;
+		}
+		w = (w < 1) ? 1 : ((w > 1024) ? 1024 : w);
+		h = (h < 1) ? 1 : ((h > 1024) ? 1024 : h);
+		GX_InitTexObj(&texture->GXtex, texture->GXtexture, (u16) w, (u16) h, texture->GXtexfmt, 
+			texture->clampS ? GX_CLAMP : GX_REPEAT, 
+			texture->clampT ? GX_CLAMP : GX_REPEAT, GX_FALSE); 
 		if (texture->frameBufferTexture || OGL.GXuseMinMagNearest)
 			GX_InitTexObjLOD(&texture->GXtex, GX_NEAR, GX_NEAR, 0.0f, 0.0f, 0.0f, GX_FALSE, GX_FALSE, GX_ANISO_1);
 		else
@@ -1732,6 +1741,7 @@ void TextureCache_UpdateBackground()
 	cache.current[0]->tMem = 0;
 	cache.current[0]->lastDList = RSP.DList;
 	cache.current[0]->frameBufferTexture = FALSE;
+	cache.current[0]->textureLUT = G_TT_NONE;
 
 	cache.current[0]->realWidth = pow2( gSP.bgImage.width );
 	cache.current[0]->realHeight = pow2( gSP.bgImage.height );
@@ -1743,6 +1753,9 @@ void TextureCache_UpdateBackground()
 	cache.current[0]->shiftScaleT = 1.0f;
 
 	TextureCache_LoadBackground( cache.current[0] );
+#ifdef __GX__
+	GX_InvalidateTexAll();
+#endif // __GX__
 	TextureCache_ActivateTexture( 0, cache.current[0] );
 //	TextureCache_ActivateDummy( 0 );
 
@@ -1922,7 +1935,9 @@ void TextureCache_Update( u32 t )
 			(current->lrS == gSP.textureTile[t]->lrS) &&
 			(current->lrT == gSP.textureTile[t]->lrT) &&*/
 			(current->format == gSP.textureTile[t]->format) &&
-			(current->size == gSP.textureTile[t]->size))
+			(current->size == gSP.textureTile[t]->size) &&
+			// The palette mode picks the conversion (format and palette)
+			(current->textureLUT == gDP.otherMode.textureLUT))
 		{
 			TextureCache_ActivateTexture( t, current );
 //			TextureCache_ActivateDummy( t );
@@ -1977,6 +1992,7 @@ void TextureCache_Update( u32 t )
 	cache.current[t]->tMem = gSP.textureTile[t]->tmem;
 	cache.current[t]->lastDList = RSP.DList;
 	cache.current[t]->frameBufferTexture = FALSE;
+	cache.current[t]->textureLUT = gDP.otherMode.textureLUT;
 
 /*	if (cache.current[t]->clampS)
 		cache.current[t]->realWidth = pow2( clampWidth );
@@ -2026,6 +2042,11 @@ void TextureCache_Update( u32 t )
 		cache.current[t]->shiftScaleT /= (f32)(1 << gSP.textureTile[t]->shiftt);
 
 	TextureCache_Load( cache.current[t] );
+#ifdef __GX__
+	// The memory may have held another texture: the GPU's texture cache
+	//   doesn't see the new texels
+	GX_InvalidateTexAll();
+#endif // __GX__
 	TextureCache_ActivateTexture( t, cache.current[t] );
 //	TextureCache_ActivateDummy( t );
 

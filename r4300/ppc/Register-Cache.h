@@ -45,6 +45,8 @@ void flushRegister(int gpr);
 // Return the type of mapping for a register (gpr)
 // Does not alter mappings in any way
 RegMappingType getRegisterMapping(int gpr);
+// Whether gpr is known to hold a sign-extended 32-bit value
+int isRegisterSignExtended32(int gpr);
 // Constant Propagation
 // Create a mapping for a 32-bit register (gpr) to a HW register (returned)
 // The value mapped may have a constant value (constant) to be set later

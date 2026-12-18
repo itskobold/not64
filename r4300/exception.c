@@ -83,7 +83,7 @@ void TLB_refill_exception(unsigned long address, int w)
   Cause = (w == 1) ? (3 << 2):(2 << 2);
   BadVAddr = address;
   Context = (Context & 0xFF80000F) | ((address >> 9) & 0x007FFFF0);
-  EntryHi = address & 0xFFFFE000;
+  EntryHi = (address & 0xFFFFE000) | (EntryHi & 0xFF); // ASID unchanged
   if (exl) { // Test de EXL
     interp_addr = 0x80000180;
   }

@@ -234,7 +234,11 @@ RegMapping mapRegister64(int gpr){
 				if(lru.hi >= 0) availableRegs[lru.hi] = 1;
 				regMap[gpr].map.hi = lru.lo;
 			}
-			if(regMap[gpr].sign){
+			if(!regMap[gpr].dirty){
+				// Only the low word was loaded: memory holds the high word
+				GEN_LWZ(ppc, regMap[gpr].map.hi, SDAREL(reg) + gpr*8, R13);
+				set_next_dst(ppc);
+			} else if(regMap[gpr].sign){
 				// Sign extend to 64-bits
 				GEN_SRAWI(ppc, regMap[gpr].map.hi, regMap[gpr].map.lo, 31);
 				set_next_dst(ppc);
@@ -292,6 +296,16 @@ void flushRegister(int gpr){
 		availableRegs[ regMap[gpr].map.lo ] = 1;
 	}
 	regMap[gpr].map.hi = regMap[gpr].map.lo = -1;
+}
+
+// Whether gpr's 64-bit value is known to be its sign-extended low word
+int isRegisterSignExtended32(int gpr){
+	if(!gpr) return 1;
+	// Written as a 32-bit result with sign extension: the high word is
+	//   implied. (A register only read in is clean: its high word may be
+	//   anything.)
+	return regMap[gpr].map.lo >= 0 && regMap[gpr].map.hi < 0 &&
+	       regMap[gpr].dirty && regMap[gpr].sign;
 }
 
 RegMappingType getRegisterMapping(int gpr){
@@ -407,6 +421,17 @@ static int flushLRUFPR(void){
 
 
 int mapFPRNew(int fpr, int dbl){
+	// With Status.FR clear, double fpr overlays singles fpr and fpr^1. A
+	//   cached value that overlaps the one being written must reach memory
+	//   first, or flushing it later would overwrite (part of) the new value:
+	//   fpr itself cached as the other precision (a double cached as a single
+	//   would also lose its other half), and its sibling when either is a
+	//   double. (With FR set these are separate: flushing costs only a store.)
+	if(fprMap[fpr].map >= 0 && fprMap[fpr].dbl != dbl)
+		flushFPR(fpr);
+	if(fprMap[fpr ^ 1].map >= 0 && (dbl || fprMap[fpr ^ 1].dbl))
+		flushFPR(fpr ^ 1);
+
 	fprMap[fpr].lru = nextLRUValFPR++;
 	fprMap[fpr].dirty = 1; // Since we're writing to this reg, its dirty
 	fprMap[fpr].dbl = dbl; // Set whether this is a double-precision
@@ -459,11 +484,16 @@ int mapFPR(int fpr, int dbl){
 	return fprMap[fpr].map;
 }
 
+// fpr is about to be written in memory directly: drop its cached value.
+//   Overlapping cached values are flushed first (see mapFPRNew)
 void invalidateFPR(int fpr){
+	int wasDbl = fprMap[fpr].map >= 0 && fprMap[fpr].dbl;
+	if(wasDbl && fprMap[fpr].dirty)
+		_flushFPR(fpr); // The other half of the double must survive
 	if(fprMap[fpr].map >= 0)
 		availableFPRs[ fprMap[fpr].map ] = 1;
 	fprMap[fpr].map = -1;
-	if(fprMap[fpr ^ 1].dbl ^ fprMap[fpr].dbl)
+	if(fprMap[fpr ^ 1].map >= 0 && (fprMap[fpr ^ 1].dbl || wasDbl))
 		flushFPR(fpr ^ 1);
 }
 
@@ -495,8 +525,8 @@ void invalidateRegisters(void){
 	for(i=0; i<34; ++i) invalidateRegister(i);
 	memcpy(availableRegs, availableRegsDefault, 32);
 	nextLRUVal = 0;
-	// Invalidate FPRs
-	for(i=0; i<32; ++i) invalidateFPR(i);
+	// Invalidate FPRs: only forget the mappings, never emit stores
+	for(i=0; i<32; ++i) fprMap[i].map = -1;
 	memcpy(availableFPRs, availableFPRsDefault, 32);
 	nextLRUValFPR = 0;
 }

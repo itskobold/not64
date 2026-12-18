@@ -100,7 +100,13 @@ static u32 vm_initialized = 0;
 
 static __inline__ void tlbie(void* p)
 {
-	asm volatile("tlbie %0" :: "r"(p));
+	asm volatile("sync; tlbie %0; sync" :: "r"(p) : "memory");
+}
+
+// After the R or C bit of a PTE changed in the cache
+static __inline__ void pte_store(void* p)
+{
+	asm volatile("dcbst 0,%0; sync" :: "r"(p) : "memory");
 }
 
 static u16 locate_oldest(void)
@@ -123,6 +129,7 @@ static u16 locate_oldest(void)
 		if (p->C)
 		{
 			p->C = 0;
+			pte_store(p);
 			phys_map[head].dirty = 1;
 			continue;
 		}
@@ -130,10 +137,14 @@ static u16 locate_oldest(void)
 		if (p->R)
 		{
 			p->R = 0;
+			pte_store(p);
 			continue;
 		}
 
+		// Invalidate the PTE (in memory too: the table walk reads memory)
 		p->data[0] = 0;
+		asm volatile("dcbst 0,%0; sync" :: "r"(p) : "memory");
+		tlbie(VM_Base+phys_map[head].page_index);
 
 		pmap_head = head+1;
 		return head;
@@ -163,9 +174,13 @@ static PTE* StorePTE(PTEG pteg, u32 virtual, u32 physical, u8 WIMG, u8 PP, int s
 		else if (pteg[i].valid)
 			continue;
 
-		asm volatile("tlbie %0" : : "r"(virtual));
+		asm volatile("sync; tlbie %0; sync" : : "r"(virtual) : "memory");
+		// Architected PTE update: the RPN word, then the valid word. The
+		//   hardware table walk reads memory: push the PTE out of the cache
 		pteg[i].data[1] = p.data[1];
+		asm volatile("eieio" ::: "memory");
 		pteg[i].data[0] = p.data[0];
+		asm volatile("dcbst 0,%0; sync" :: "r"(pteg+i) : "memory");
 //		if (i || secondary)
 //			printf("PTE for address %08x/%08x in PTEG %p index %d (%s)\n", virtual, physical, pteg, i, secondary ? "secondary" : "primary");
 		return pteg+i;
@@ -186,6 +201,46 @@ static PTEG CalcPTEG(u32 virtual, int secondary)
 	ptr |= hash << 6;
 
 	return (PTEG)MEM_PHYSICAL_TO_K0(ptr);
+}
+
+// Whether the PTEG pair for virtual page index has room for another PTE
+static int pteg_has_room(u16 index)
+{
+	u32 virtual = (u32)(VM_Base+index);
+	int i, j;
+	for (j=0; j < 2; j++)
+	{
+		PTEG pteg = CalcPTEG(virtual, j);
+		for (i=0; i < 8; i++)
+			if (!pteg[i].valid)
+				return 1;
+	}
+	return 0;
+}
+
+// The mapped physical page whose PTE is in the primary PTEG of virtual
+//   page index, to make room there (or pmap_max for none)
+static u16 locate_in_pteg(u16 index)
+{
+	PTEG pteg = CalcPTEG((u32)(VM_Base+index), 0);
+	u16 i;
+	for (i=0; i < pmap_max; i++)
+	{
+		PTE *p;
+		if (!phys_map[i].valid || phys_map[i].locked)
+			continue;
+		p = HTABORG+phys_map[i].pte_index;
+		if (p >= pteg && p < pteg+8 && p->valid)
+		{
+			tlbie(VM_Base+phys_map[i].page_index);
+			if (p->C)
+				phys_map[i].dirty = 1;
+			p->data[0] = 0;
+			pte_store(p);
+			return i;
+		}
+	}
+	return pmap_max;
 }
 
 static PTE* insert_pte(u16 index, u32 physical, u8 WIMG, u8 PP)
@@ -370,7 +425,17 @@ void* VM_Init(size_t VMSize, size_t MEMSize)
 		phys_map[index].locked = 0;
 		phys_map[index].dirty = 0;
 		phys_map[index].page_index = v_index;
-		phys_map[index].pte_index = insert_pte(v_index, MEM_VIRTUAL_TO_PHYSICAL(MEM_Base+index), 0, 0b10) - HTABORG;
+		{
+			PTE* pte = insert_pte(v_index, MEM_VIRTUAL_TO_PHYSICAL(MEM_Base+index), 0, 0b10);
+			if (!pte)
+			{
+				// Consecutive pages spread over the PTEGs: can't happen
+				vm_init_cleanup();
+				errno = ENOMEM;
+				return NULL;
+			}
+			phys_map[index].pte_index = pte - HTABORG;
+		}
 		virt_map[v_index].committed = 0;
 		virt_map[v_index].p_map_index = index;
 	}
@@ -383,6 +448,11 @@ void* VM_Init(size_t VMSize, size_t MEMSize)
 	}
 
 	pmap_head = 0;
+
+	// The page table was zeroed and filled in the data cache: the hardware
+	//   table walk reads memory
+	DCFlushRange(HTABORG, PTE_SIZE);
+	asm volatile("sync" ::: "memory");
 
 	// set SDR1
 	mtspr(25, MEM_VIRTUAL_TO_PHYSICAL(HTABORG)|HTABMASK);
@@ -444,6 +514,7 @@ void VM_InvalidateAll(void)
 			// clear reference bits
 			p->R = 0;
 			p->C = 0;
+			pte_store(p);
 			// unlock
 			phys_map[index].locked = 0;
 			// page is clean
@@ -485,7 +556,13 @@ int vm_dsi_handler(u32 DSISR, u32 DAR)
 	DAR &= ~0xFFF;
 	virt_index = (vm_page*)DAR - VM_Base;
 
-	phys_index = locate_oldest();
+	// The new PTE must fit in its PTEG pair: if that is full, replace a page
+	//   mapped through it rather than the oldest page
+	phys_index = pmap_max;
+	if (!pteg_has_room(virt_index))
+		phys_index = locate_in_pteg(virt_index);
+	if (phys_index >= pmap_max)
+		phys_index = locate_oldest();
 
 	// purge phys_index if it's dirty
 	if (phys_map[phys_index].dirty)
@@ -521,6 +598,7 @@ int vm_dsi_handler(u32 DSISR, u32 DAR)
 			{
 				tlbie(VM_Base+phys_map[pmap_head].page_index);
 				p->C = 0;
+				pte_store(p);
 			}
 			else if (!phys_map[pmap_head].dirty)
 				break;
@@ -556,9 +634,22 @@ int vm_dsi_handler(u32 DSISR, u32 DAR)
 
 //	printf("VM page %u (0x%08x) replaced page %u (%p) @ %p\n", virt_index, DAR, phys_map[phys_index].page_index, VM_Base+phys_map[phys_index].page_index, MEM_Base+phys_index);
 
-	virt_map[virt_index].p_map_index = phys_index;
-	phys_map[phys_index].page_index = virt_index;
-	phys_map[phys_index].pte_index = insert_pte(virt_index, MEM_VIRTUAL_TO_PHYSICAL(MEM_Base+phys_index), 0, 0b10) - HTABORG;
+	{
+		PTE* pte = insert_pte(virt_index, MEM_VIRTUAL_TO_PHYSICAL(MEM_Base+phys_index), 0, 0b10);
+		if (!pte)
+		{
+			// No room even after freeing a slot in the PTEG: the access
+			//   can't be satisfied (a DSI loop otherwise)
+			phys_map[phys_index].valid = 0;
+			vm_io_error = 1;
+			stop = 1;
+			LWP_MutexUnlock(vm_mutex);
+			return 0;
+		}
+		virt_map[virt_index].p_map_index = phys_index;
+		phys_map[phys_index].page_index = virt_index;
+		phys_map[phys_index].pte_index = pte - HTABORG;
+	}
 
 	LWP_MutexUnlock(vm_mutex);
 

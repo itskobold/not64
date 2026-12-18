@@ -44,6 +44,12 @@ void RecompCache_Update(PowerPC_func* func);
 void RecompCache_Link(PowerPC_func* src_func, PowerPC_instr* src_instr,
                       PowerPC_func* dst_func, PowerPC_instr* dst_instr);
 void RecompCache_Init(void);
+// Nonzero while recompiled code is running: frees are then deferred
+extern int RecompCache_InJIT;
+// Release the memory of funcs freed while recompiled code was running
+void RecompCache_FlushPending(void);
+// Remove every direct link into func (its code is kept)
+void RecompCache_UnlinkIncoming(PowerPC_func* func);
 
 // Allocate memory from the meta cache
 //   This will free from both the recomp and meta caches if capacity is hit

@@ -61,6 +61,12 @@
 
 #ifdef HW_RVL
 #include "MEM2.h"
+
+#ifdef PPC_DYNAREC
+// Frees the recompiled code over a physical range, a page at a time, under
+//   KSEG0, KSEG1 and TLB-mapped aliases (r4300/ppc/Wrappers.c)
+extern void invalidate_phys_range(unsigned int paddr, unsigned int size);
+#endif
 static unsigned char *const sram = (unsigned char*)(SRAM_LO);
 #else //GC
 static unsigned char sram[0x8000] __attribute__((aligned(32)));
@@ -185,6 +191,10 @@ void dma_pi_read()
 
    if(!interpcore)
      {
+#ifdef PPC_DYNAREC
+	// Code run from the cartridge
+	invalidate_phys_range(pi_register.pi_cart_addr_reg, longueur);
+#else
 	for (i=0; i<longueur; i++)
 	  {
 	     unsigned long rom_address1 = pi_register.pi_cart_addr_reg+i+0x80000000;
@@ -193,6 +203,7 @@ void dma_pi_read()
 	     invalidate_func(rom_address1);
 	     invalidate_func(rom_address2);
 	  }
+#endif
      }
 
    pi_register.read_pi_status_reg |= 3;
@@ -261,6 +272,11 @@ void dma_pi_write()
 
    if(!interpcore)
      {
+#ifdef PPC_DYNAREC
+	// The DMA overwrote RDRAM: a page at a time rather than two lookups a
+	//   byte, and code mapped through the TLB too
+	invalidate_phys_range(pi_register.pi_dram_addr_reg, longueur);
+#else
 	for (i=0; i<longueur; i++)
 	  {
 	     unsigned long rdram_address1 = pi_register.pi_dram_addr_reg+i+0x80000000;
@@ -269,6 +285,7 @@ void dma_pi_write()
 	     invalidate_func(rdram_address1);
 	     invalidate_func(rdram_address2);
 	  }
+#endif
      }
 
    // Set the RDRAM memory size when copying main ROM code

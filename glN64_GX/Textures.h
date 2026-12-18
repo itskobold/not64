@@ -60,6 +60,7 @@ struct CachedTexture
 	u32		lastDList;
 
 	u32		frameBufferTexture;
+	u32		textureLUT;	// gDP.otherMode.textureLUT it was converted with
 };
 
 

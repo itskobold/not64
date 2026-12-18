@@ -60,6 +60,11 @@ extern unsigned long *const tlb_LUT_w;
 void tlb_mem2_init();
 #endif
 unsigned long virtual_to_physical_address(unsigned long addresse, int w);
+// TLBWI/TLBWR of entry idx from the COP0 registers
+void tlb_write_entry(int idx);
+// Call after EntryHi was written: switches address spaces on an ASID change
+void tlb_check_asid(void);
+void tlb_reset_asid(void);
 int probe_nop(unsigned long address);
 
 #endif

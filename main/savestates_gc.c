@@ -336,6 +336,9 @@ static int savestates_parse(gzFile f, int apply, int legacy)
   if(!st_read(f, &FCR31, 4, apply)) return 0;
   if(!st_read(f, tlb_e, 32*sizeof(tlb), apply)) return 0;
   if(apply) {
+    extern void tlb_reset_asid(void);
+    // The LUT was restored as it was: the ASID it was filled for is EntryHi's
+    tlb_reset_asid();
     for (i=0; i<0x100000; i++)
       invalid_code_set(i, 1);
   }

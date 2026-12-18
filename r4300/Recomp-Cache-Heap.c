@@ -74,6 +74,8 @@ static int is_pinned(PowerPC_func* func){
 	return 0;
 }
 
+static void release(int minNeeded);
+
 static void heapSwap(int i, int j){
 	CacheMetaNode* t = cacheHeap[i];
 	cacheHeap[i] = cacheHeap[j];
@@ -117,8 +119,16 @@ static void heapify(void){
 
 static void heapPush(CacheMetaNode* node){
 	if(heapSize == maxHeapSize){
-		maxHeapSize = 3*maxHeapSize/2 + 10;
-		cacheHeap = realloc(cacheHeap, maxHeapSize*sizeof(void*));
+		unsigned int newMax = 3*maxHeapSize/2 + 10;
+		CacheMetaNode** newHeap = realloc(cacheHeap, newMax*sizeof(void*));
+		while(!newHeap){
+			// Out of memory: make room by evicting code
+			if(!heapSize) abort();
+			release(1);
+			newHeap = realloc(cacheHeap, newMax*sizeof(void*));
+		}
+		cacheHeap = newHeap;
+		maxHeapSize = newMax;
 	}
 	// Simply add it to the end of the heap
 	// No need to heapUp since its the most recently used
@@ -129,6 +139,24 @@ static CacheMetaNode* heapPop(void){
 	heapSwap(0, --heapSize);
 	heapDown(0);
 	return cacheHeap[heapSize];
+}
+
+void RecompCache_UnlinkIncoming(PowerPC_func* func){
+	// Remove any incoming links to this func
+	PowerPC_func_link_node* link, * next_link;
+	for(link = func->links_in; link != NULL; link = next_link){
+		next_link = link->next;
+		
+		GEN_ORI(*(link->branch-10), 0, 0, 0);
+		GEN_ORI(*(link->branch-9), 0, 0, 0);
+		GEN_BLR(*link->branch, 1); // Set the linking branch to blrl
+		DCStoreRange(link->branch-10, 11*sizeof(PowerPC_instr));
+		ICInvalidateRange(link->branch-10, 11*sizeof(PowerPC_instr));
+		
+		remove_func(&link->func->links_out, func);
+		MetaCache_Free(link);
+	}
+	func->links_in = NULL;
 }
 
 static void unlink_func(PowerPC_func* func){
@@ -175,25 +203,69 @@ static void unlink_func(PowerPC_func* func){
 //	end_section(UNLINK_SECTION);
 }
 
-static void free_func(PowerPC_func* func, unsigned int addr){
+// Make func unreachable: take it out of its block and remove every link
+//   into or out of it. Its code is left untouched.
+static void detach_func(PowerPC_func* func, unsigned int addr){
+	PowerPC_block* block = blocks_get(addr>>12);
+	if(block) remove_func(&block->funcs, func);
+	unlink_func(func);
+}
+
+// Release the memory of a detached func
+static void release_func_memory(PowerPC_func* func){
 	// Free the code associated with the func
-	__lwp_heap_free(cache, func->code);
-	MetaCache_Free(func->code_addr);
+	if(func->code) __lwp_heap_free(cache, func->code);
+	if(func->code_addr) MetaCache_Free(func->code_addr);
 	// Remove any holes into this func
 	PowerPC_func_hole_node* hole, * next_hole;
 	for(hole = func->holes; hole != NULL; hole = next_hole){
 		next_hole = hole->next;
 		free(hole);
 	}
-
-	// Remove any pointers to this code
-	// Remove the func from the block
-	PowerPC_block* block = blocks_get(addr>>12);
-	remove_func(&block->funcs, func);
-	// Remove func links
-	unlink_func(func);
-
 	free(func);
+}
+
+static void free_func(PowerPC_func* func, unsigned int addr){
+	detach_func(func, addr);
+	release_func_memory(func);
+}
+
+/* Nonzero while recompiled code runs (set by dyna_run). A func freed from a
+   C helper the recompiled code called (SMC invalidation, CACHE, DMA, TLB
+   writes) may be the func that is executing, or one whose code is about to be
+   returned to: its memory is then only released once dynarec() regains
+   control. It is detached at once, so nothing can find or link to it. */
+int RecompCache_InJIT = 0;
+
+typedef struct _pending_node {
+	PowerPC_func*         func;
+	struct _pending_node* next;
+} PendingNode;
+static PendingNode* pendingFree = NULL;
+
+static void defer_free(PowerPC_func* func, unsigned int addr){
+	detach_func(func, addr);
+	PendingNode* p = malloc(sizeof(PendingNode));
+	if(!p){
+		// No memory to defer: leaking the func is safer than freeing
+		//   code that may be executing
+		return;
+	}
+	p->func = func;
+	p->next = pendingFree;
+	pendingFree = p;
+}
+
+void RecompCache_FlushPending(void){
+	PendingNode* p, * next;
+	for(p = pendingFree; p != NULL; p = next){
+		next = p->next;
+		// The dynarec must not link from or to this func any more
+		mark_func_freed(p->func);
+		release_func_memory(p->func);
+		free(p);
+	}
+	pendingFree = NULL;
 }
 
 static inline void update_lru(PowerPC_func* func){
@@ -206,6 +278,11 @@ static inline void update_lru(PowerPC_func* func){
 		// Since you can't do an in-place min-heap ascending-sort
 		//   I have to create a new heap
 		CacheMetaNode** newHeap = malloc(maxHeapSize * sizeof(CacheMetaNode*));
+		if(!newHeap){
+			// Can't renumber now: try again on the next update
+			nextLRU = 0x80000000;
+			return;
+		}
 		int i, savedSize = heapSize;
 		for(i=0; heapSize > 0; ++i){
 			newHeap[i] = heapPop();
@@ -237,7 +314,8 @@ static void release(int minNeeded){
 		// Let the dynarec know this function no longer exists
 		mark_func_freed(n->func);
 		// Free the function it contains
-		free_func(n->func, n->addr);
+		if(RecompCache_InJIT) defer_free(n->func, n->addr);
+		else free_func(n->func, n->addr);
 		toFree    -= n->size;
 		cacheSize -= n->size;
 		// And the cache node itself
@@ -254,13 +332,23 @@ void RecompCache_Alloc(unsigned int size, unsigned int address, PowerPC_func* fu
 	// Allocate new memory for this code
 	void* code = __lwp_heap_allocate(cache, size);
 	while(!code){
+		if(!heapSize) abort(); // Nothing left to evict: the code can never fit
 		release(size);
 		code = __lwp_heap_allocate(cache, size);
 	}
+	// The code must survive the evictions needed for its metadata
+	func->code = code;
+	pin_func(func);
 	int num_instrs = (func->end_addr - func->start_addr) >> 2;
 	void* code_addr = MetaCache_Alloc(num_instrs * sizeof(void*));
 
 	CacheMetaNode* newBlock = malloc(sizeof(CacheMetaNode));
+	while(!newBlock){
+		if(!heapSize) abort();
+		release(sizeof(CacheMetaNode));
+		newBlock = malloc(sizeof(CacheMetaNode));
+	}
+	unpin_funcs(1);
 	newBlock->addr = address;
 	newBlock->size = size;
 	newBlock->func = func;
@@ -285,9 +373,17 @@ void RecompCache_Realloc(PowerPC_func* func, unsigned int new_size){
 	pin_func(func);
 	func->code = __lwp_heap_allocate(cache, new_size);
 	while(!func->code){
+		if(heapSize <= 1) abort();
 		release(new_size);
 		func->code = __lwp_heap_allocate(cache, new_size);
 	}
+	// The function may have grown since its code_addr table was allocated
+	//   (it is recompiled from its start, which may be lower than before):
+	//   always size the table for its current extent
+	int num_instrs = (func->end_addr - func->start_addr) >> 2;
+	if(func->code_addr) MetaCache_Free(func->code_addr);
+	func->code_addr = NULL;
+	func->code_addr = MetaCache_Alloc(num_instrs * sizeof(void*));
 	unpin_funcs(1);
 	
 	// Update the size for the cache
@@ -314,9 +410,15 @@ void RecompCache_Free(unsigned int addr){
 				heapUp(i);
 				heapDown(i);
 			}
-			// Free n's func
-			free_func(n->func, addr);
 			cacheSize -= n->size;
+			if(RecompCache_InJIT){
+				// It may be executing: only make it unreachable for now
+				defer_free(n->func, addr);
+			} else {
+				// The dynarec must not link from this func any more
+				mark_func_freed(n->func);
+				free_func(n->func, addr);
+			}
 			// Free the cache node
 			free(n);
 			return;
@@ -339,6 +441,13 @@ void RecompCache_Link(PowerPC_func* src_func, PowerPC_instr* src_instr,
 	// Create the incoming link info
 	PowerPC_func_link_node* fln =
 		MetaCache_Alloc(sizeof(PowerPC_func_link_node));
+	// Never patch a branch whose target is out of reach
+	int disp = (PowerPC_instr*)dst_instr - src_instr;
+	if(disp >= (1<<23) || disp < -(1<<23)){
+		MetaCache_Free(fln);
+		unpin_funcs(2);
+		return;
+	}
 	fln->branch = src_instr;
 	fln->func = src_func;
 	fln->next = dst_func->links_in;
@@ -360,17 +469,35 @@ void RecompCache_Link(PowerPC_func* src_func, PowerPC_instr* src_instr,
 void RecompCache_Init(void){
 	if(!cache){
 		cache = malloc(sizeof(heap_cntrl));
-		__lwp_heap_init(cache, memalign(32,RECOMP_CACHE_SIZE),
-		                RECOMP_CACHE_SIZE, 32);
+		if(!cache) abort();
+		/* The recompiled code calls C helpers in .text with bl, which reaches
+		   only +/-32 MB: the cache must lie in MEM1. If MEM1 can't hold the
+		   full size (libogc's malloc carries on into MEM2 once MEM1 is full),
+		   settle for a smaller cache. */
+		unsigned int size = RECOMP_CACHE_SIZE;
+		void* base = NULL;
+		while(size >= 2*1024*1024){
+			base = memalign(32, size);
+			if(base && (unsigned int)base >= 0x80000000 &&
+			   (unsigned int)base + size <= 0x81800000)
+				break;
+			if(base) free(base);
+			base = NULL;
+			size -= 1024*1024;
+		}
+		if(!base) abort();
+		__lwp_heap_init(cache, base, size, 32);
 	}
 	if(!meta_cache){
 		meta_cache = malloc(sizeof(heap_cntrl));
+		if(!meta_cache) abort();
 #ifdef HW_RVL		
 		__lwp_heap_init(meta_cache, RECOMPMETA_LO,
 		                RECOMPMETA_SIZE, 32);
 #else
-    __lwp_heap_init(meta_cache, memalign(32,1*1024*1024),
-		                1*1024*1024, 32);
+		void* meta = memalign(32,1*1024*1024);
+		if(!meta) abort();
+		__lwp_heap_init(meta_cache, meta, 1*1024*1024, 32);
 #endif
 	}
 }
@@ -379,6 +506,7 @@ void* MetaCache_Alloc(unsigned int size){
 	void* ptr = __lwp_heap_allocate(meta_cache, size);
 	// While there's no room to allocate, call release
 	while(!ptr){
+		if(!heapSize) abort(); // Nothing left to evict
 		release(size);
 		ptr = __lwp_heap_allocate(meta_cache, size);
 	}

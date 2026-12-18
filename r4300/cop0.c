@@ -82,6 +82,7 @@ void MTC0()
 	break;
       case 10:   // EntryHi
 	EntryHi = rrt & 0xFFFFE0FF;
+	tlb_check_asid();
 	break;
       case 11:   // Compare
 	update_count();

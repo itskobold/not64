@@ -19,6 +19,7 @@
 //#else
 # include "../main/winlnxdefs.h"
 # include <stdlib.h> // malloc()
+# include <malloc.h> // memalign()
 
 # ifndef max
 #  define max(a,b) ((a) > (b) ? (a) : (b))
@@ -85,83 +86,636 @@ static TEVCombinerArg TEVArgs[] =
 	{ TEV_ZERO,		GX_CC_ZERO,		GX_CA_ZERO,		GX_TEXMAP_NULL,	FALSE }
 };
 
-//SetAlphaTEV(tevstage, alphaA, alphaB, alphaC, alphaD, TEVop, alphaTEX, alphaCONST, AoutReg)
-#define SetAlphaTEV(tevstage, AlphaA, AlphaB, AlphaC, AlphaD, TEVop, alphaTEX, alphaCONST, AoutReg) \
-	TEVcombiner->TEVstage[tevstage].alphaA = AlphaA; \
-	TEVcombiner->TEVstage[tevstage].alphaB = AlphaB; \
-	TEVcombiner->TEVstage[tevstage].alphaC = AlphaC; \
-	TEVcombiner->TEVstage[tevstage].alphaD = AlphaD; \
-	TEVcombiner->TEVstage[tevstage].alphaTevop = TEVop; \
-	TEVcombiner->TEVstage[tevstage].alphaTevRegOut = AoutReg; \
-	if (TEVcombiner->TEVstage[tevstage].texcoord == GX_TEXMAP_NULL) TEVcombiner->TEVstage[tevstage].texcoord = alphaTEX; \
-	if (TEVcombiner->TEVstage[tevstage].texmap == GX_TEXMAP_NULL) TEVcombiner->TEVstage[tevstage].texmap = alphaTEX; \
-	TEVcombiner->TEVstage[tevstage].color = GX_COLOR0A0; \
-	TEVcombiner->TEVstage[tevstage].tevKAlphaSel = GX_TEV_KASEL_1; \
-	if (alphaCONST <= TEV_MAX_CONST) \
-	{ \
-		if (TEVcombiner->TEVconstant[alphaCONST] == NULL_CONST_REG) \
-		{ \
-			if (TEVcombiner->numConst < MAX_K_REGS) \
-			{ \
-				TEVcombiner->TEVconstant[alphaCONST] = TEVcombiner->numConst++; \
-				TEVcombiner->TEVstage[tevstage].tevKAlphaSel = TEVconstRegs[TEVcombiner->TEVconstant[alphaCONST]].selA_A; \
-			} \
-		} \
-		else \
-		{ \
-			TEVcombiner->TEVstage[tevstage].tevKAlphaSel = TEVconstRegs[TEVcombiner->TEVconstant[alphaCONST]].selA_A; \
-		} \
+// Konst needs of the args of a stage, in place of a TEV constant index
+#define TEV_NOKONST		0xFF	// no konst
+#define TEV_KONE		0xFE	// alpha ONE: GX_CA_KONST with KASEL_1
+#define TEV_KCONFLICT	0xFD	// args needing different konsts
+// Args of a stage needing different textures (texmaps are 0..7, GX_TEXMAP_NULL 0xFF)
+#define TEV_TEXCONFLICT	0xFE
+
+// A combiner is compiled into scratch space first: it is only kept if it fits
+//   in the hardware's stages, less one for the Z texture
+#define TEV_BUILD_STAGES	64
+
+static struct
+{
+	u8 TEVconstant[TEV_MAX_CONST];
+	u8 numConst;
+	bool overflow;
+	TEVCombinerStage TEVstage[TEV_BUILD_STAGES];
+} TEVb;
+
+static inline bool TEV_isConst( int arg )
+{
+	return TEVArgs[arg].TEV_inpType < TEV_MAX_CONST;
+}
+
+static inline u8 TEV_argKonst( int arg, bool alpha )
+{
+	if (arg < 0) return TEV_NOKONST;
+	if (TEV_isConst( arg )) return TEVArgs[arg].TEV_inpType;
+	// Alpha has no hardwired one: it's the konst input, set to 1
+	if (alpha && (arg == ONE)) return TEV_KONE;
+	return TEV_NOKONST;
+}
+
+static inline u8 TEV_argTex( int arg )
+{
+	return (arg < 0) ? GX_TEXMAP_NULL : TEVArgs[arg].TEV_TexCoordMap;
+}
+
+// The konst the args of one stage need (TEV_KCONFLICT if more than one)
+static u8 TEV_stageKonst( bool alpha, int p1, int p2 = -1, int p3 = -1 )
+{
+	u8 k[3] = { TEV_argKonst( p1, alpha ), TEV_argKonst( p2, alpha ), TEV_argKonst( p3, alpha ) };
+	u8 r = TEV_NOKONST;
+	for (int i = 0; i < 3; i++)
+	{
+		if (k[i] == TEV_NOKONST || k[i] == r) continue;
+		if (r != TEV_NOKONST) return TEV_KCONFLICT;
+		r = k[i];
+	}
+	return r;
+}
+
+// The texture the args of one stage need (TEV_TEXCONFLICT if more than one)
+static u8 TEV_stageTex( int p1, int p2 = -1, int p3 = -1 )
+{
+	u8 t[3] = { TEV_argTex( p1 ), TEV_argTex( p2 ), TEV_argTex( p3 ) };
+	u8 r = GX_TEXMAP_NULL;
+	for (int i = 0; i < 3; i++)
+	{
+		if (t[i] == GX_TEXMAP_NULL || t[i] == r) continue;
+		if (r != GX_TEXMAP_NULL) return TEV_TEXCONFLICT;
+		r = t[i];
+	}
+	return r;
+}
+
+// The first texture of the args (where they conflict, the others are lost)
+static u8 TEV_firstTex( int p1, int p2, int p3 )
+{
+	int p[3] = { p1, p2, p3 };
+	for (int i = 0; i < 3; i++)
+		if (TEV_argTex( p[i] ) != GX_TEXMAP_NULL)
+			return TEV_argTex( p[i] );
+	return GX_TEXMAP_NULL;
+}
+
+// The first TEV constant of the args, else ONE (alpha), else none
+static u8 TEV_firstKonst( bool alpha, int p1, int p2, int p3 )
+{
+	int p[3] = { p1, p2, p3 };
+	u8 one = TEV_NOKONST;
+	for (int i = 0; i < 3; i++)
+	{
+		u8 k = TEV_argKonst( p[i], alpha );
+		if (k < TEV_MAX_CONST) return k;
+		if (k == TEV_KONE) one = k;
+	}
+	return one;
+}
+
+static void TEV_setKonst( TEVCombinerStage *s, u8 konst, bool alpha, bool aaa )
+{
+	if (alpha) s->tevKAlphaSel = GX_TEV_KASEL_1;
+	else       s->tevKColSel = GX_TEV_KCSEL_1;
+
+	if (konst >= TEV_MAX_CONST)
+		return;
+
+	if (TEVb.TEVconstant[konst] == NULL_CONST_REG)
+	{
+		if (TEVb.numConst >= MAX_K_REGS)
+			return;
+		TEVb.TEVconstant[konst] = TEVb.numConst++;
+	}
+	const TEVconstantRegs *r = &TEVconstRegs[TEVb.TEVconstant[konst]];
+	if (alpha) s->tevKAlphaSel = r->selA_A;
+	else       s->tevKColSel = aaa ? r->selC_AAA : r->selC_RGB;
+}
+
+static inline void TEV_setTex( TEVCombinerStage *s, u8 tex )
+{
+	if (tex != GX_TEXMAP_NULL && s->texmap == GX_TEXMAP_NULL)
+	{
+		s->texcoord = tex;
+		s->texmap = tex;
+	}
+}
+
+// stage: out = d op ((1 - c)*a + c*b), for alpha; the texture and konst are
+//   those of the combiner args p1..p3
+static void TEV_setAlpha( u8 stage, u8 a, u8 b, u8 c, u8 d, u8 op, u8 out, int p1 = -1, int p2 = -1, int p3 = -1 )
+{
+	if (stage >= TEV_BUILD_STAGES) { TEVb.overflow = true; return; }
+	TEVCombinerStage *s = &TEVb.TEVstage[stage];
+	s->alphaA = a;
+	s->alphaB = b;
+	s->alphaC = c;
+	s->alphaD = d;
+	s->alphaTevop = op;
+	s->alphaTevRegOut = out;
+	s->color = GX_COLOR0A0;
+	TEV_setTex( s, TEV_firstTex( p1, p2, p3 ) );
+	TEV_setKonst( s, TEV_firstKonst( true, p1, p2, p3 ), true, false );
+}
+
+static void TEV_setColor( u8 stage, u8 a, u8 b, u8 c, u8 d, u8 op, u8 out, bool aaa, int p1 = -1, int p2 = -1, int p3 = -1 )
+{
+	if (stage >= TEV_BUILD_STAGES) { TEVb.overflow = true; return; }
+	TEVCombinerStage *s = &TEVb.TEVstage[stage];
+	s->colorA = a;
+	s->colorB = b;
+	s->colorC = c;
+	s->colorD = d;
+	s->colorTevop = op;
+	s->colorTevRegOut = out;
+	s->color = GX_COLOR0A0;
+	TEV_setTex( s, TEV_firstTex( p1, p2, p3 ) );
+	TEV_setKonst( s, TEV_firstKonst( false, p1, p2, p3 ), false, aaa );
+}
+
+// A stage passing the previous stage's output through
+static void TEV_skipAlpha( u8 stage )
+{
+	if (stage >= TEV_BUILD_STAGES) { TEVb.overflow = true; return; }
+	TEVCombinerStage *s = &TEVb.TEVstage[stage];
+	s->alphaA = GX_CA_ZERO;
+	s->alphaB = GX_CA_ZERO;
+	s->alphaC = GX_CA_ZERO;
+	s->alphaD = (stage == GX_TEVSTAGE0) ? GX_CA_ZERO : GX_CA_APREV;
+	s->alphaTevop = GX_TEV_ADD;
+	s->alphaTevRegOut = GX_TEVPREV;
+	s->tevKAlphaSel = GX_TEV_KASEL_1;
+}
+
+static void TEV_skipColor( u8 stage )
+{
+	if (stage >= TEV_BUILD_STAGES) { TEVb.overflow = true; return; }
+	TEVCombinerStage *s = &TEVb.TEVstage[stage];
+	s->colorA = GX_CC_ZERO;
+	s->colorB = GX_CC_ZERO;
+	s->colorC = GX_CC_ZERO;
+	s->colorD = (stage == GX_TEVSTAGE0) ? GX_CC_ZERO : GX_CC_CPREV;
+	s->colorTevop = GX_TEV_ADD;
+	s->colorTevRegOut = GX_TEVPREV;
+	s->tevKColSel = GX_TEV_KCSEL_1;
+}
+
+// Alpha is compiled first in each cycle and color fits around its textures:
+//   skip the stages that already sample a different texture
+static void TEV_alignColor( u8 &stage, int p1, int p2 = -1, int p3 = -1 )
+{
+	u8 tex = TEV_firstTex( p1, p2, p3 );
+	if (tex == GX_TEXMAP_NULL)
+		return;
+	while ((stage < TEV_BUILD_STAGES) &&
+	       (TEVb.TEVstage[stage].texmap != GX_TEXMAP_NULL) &&
+	       (TEVb.TEVstage[stage].texmap != tex))
+		TEV_skipColor( stage++ );
+	if (stage >= TEV_BUILD_STAGES)
+		TEVb.overflow = true;
+}
+
+static inline void TEV_clampAlpha( u8 stage )
+{
+	if (stage < TEV_BUILD_STAGES) TEVb.TEVstage[stage].alphaClamp = GX_ENABLE;
+}
+
+static inline void TEV_clampColor( u8 stage )
+{
+	if (stage < TEV_BUILD_STAGES) TEVb.TEVstage[stage].colorClamp = GX_ENABLE;
+}
+
+// Whether an op from 'from' on reads v1 or v2
+static bool TEV_opsRead( CombinerStage *st, int from, int v1, int v2 )
+{
+	for (int k = from; k < st->numOps; k++)
+	{
+		CombinerOp *o = &st->op[k];
+		if (o->param1 == v1 || o->param1 == v2)
+			return true;
+		if ((o->op == INTER) &&
+		    (o->param2 == v1 || o->param2 == v2 || o->param3 == v1 || o->param3 == v2))
+			return true;
+	}
+	return false;
+}
+
+// One combiner cycle of alpha, from stage cur on. prod is the stage that last
+//   wrote A0 (the running value), clamped when A0 is read as a, b or c: the
+//   TEV takes only the low 8 bits there. exact: (A - B)*C + D as
+//   A*C - B*C + D, which keeps a negative A - B; it takes another stage.
+//   colorReadsAPREV: this cycle's color reads the previous alpha cycle
+static void TEV_compileAlpha( CombinerStage *st, u8 &cur, u8 &prod, bool exact, bool colorReadsAPREV )
+{
+	for (int j = 0; j < st->numOps; j++)
+	{
+		CombinerOp *op = &st->op[j];
+
+		// Bounds first: op[j+1] and op[j+2] must exist
+		if (exact && ((st->numOps - j) >= 3) &&
+		    (op[0].op == SUB) && (op[1].op == MUL) && (op[2].op == ADD))
+		{
+			int B = op[0].param1, C = op[1].param1, D = op[2].param1;
+			// The multiplier can go to APREV (free until the cycle's end) when
+			//   nothing still to come in either channel reads APREV
+			bool canSpill = !colorReadsAPREV && !TEV_opsRead( st, j, COMBINED, COMBINED_ALPHA );
+
+			if (B == ONE)
+			{
+				// (A - 1)*C + D = D - (1 - A)*C
+				TEV_clampAlpha( prod );
+				if (TEV_stageTex( C, D ) == TEV_TEXCONFLICT && canSpill)
+				{
+					TEV_setAlpha( cur++, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO, TEVArgs[C].TEV_alphaIn, GX_TEV_ADD, GX_TEVPREV, C );
+					TEV_setAlpha( cur, GX_CA_APREV, GX_CA_ZERO, GX_CA_A0, TEVArgs[D].TEV_alphaIn, GX_TEV_SUB, GX_TEVREG0, D );
+				}
+				else
+					TEV_setAlpha( cur, TEVArgs[C].TEV_alphaIn, GX_CA_ZERO, GX_CA_A0, TEVArgs[D].TEV_alphaIn, GX_TEV_SUB, GX_TEVREG0, C, D );
+				prod = cur++;
+			}
+			else
+			{
+				TEV_clampAlpha( prod );
+				if ((TEV_stageTex( C, D ) == TEV_TEXCONFLICT || TEV_stageTex( B, C ) == TEV_TEXCONFLICT) && canSpill)
+				{
+					// C (a texture) to APREV, so each stage samples one texture
+					TEV_setAlpha( cur++, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO, TEVArgs[C].TEV_alphaIn, GX_TEV_ADD, GX_TEVPREV, C );
+					//A0 = D + A*C
+					TEV_setAlpha( cur, GX_CA_ZERO, GX_CA_A0, GX_CA_APREV, TEVArgs[D].TEV_alphaIn, GX_TEV_ADD, GX_TEVREG0, D );
+					prod = cur++;
+					//A0 = A0 - B*C
+					TEV_setAlpha( cur, GX_CA_ZERO, TEVArgs[B].TEV_alphaIn, GX_CA_APREV, GX_CA_A0, GX_TEV_SUB, GX_TEVREG0, B );
+					prod = cur++;
+				}
+				else
+				{
+					//A0 = D + A*C
+					TEV_setAlpha( cur, GX_CA_ZERO, GX_CA_A0, TEVArgs[C].TEV_alphaIn, TEVArgs[D].TEV_alphaIn, GX_TEV_ADD, GX_TEVREG0, C, D );
+					prod = cur++;
+					//A0 = A0 - B*C
+					TEV_setAlpha( cur, GX_CA_ZERO, TEVArgs[B].TEV_alphaIn, TEVArgs[C].TEV_alphaIn, GX_CA_A0, GX_TEV_SUB, GX_TEVREG0, B, C );
+					prod = cur++;
+				}
+			}
+			j += 2;
+		}
+		else
+		{
+			int p = op->param1;
+			switch (op->op)
+			{
+				case LOAD:
+					//A0 = p
+					TEV_setAlpha( cur, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO, TEVArgs[p].TEV_alphaIn, GX_TEV_ADD, GX_TEVREG0, p );
+					prod = cur++;
+					break;
+				case SUB:
+					if ((j > 0) && (op[-1].op == LOAD) && (op[-1].param1 == ONE))
+					{
+						// 1 - p, in place of the load of one
+						cur--;
+						if (TEV_isConst( p ))
+						{
+							// The konst input can't be both 1 and p: p to A0 first
+							TEV_setAlpha( cur, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO, TEVArgs[p].TEV_alphaIn, GX_TEV_ADD, GX_TEVREG0, p );
+							prod = cur++;
+							TEV_clampAlpha( prod );
+							TEV_setAlpha( cur, GX_CA_KONST, GX_CA_ZERO, GX_CA_A0, GX_CA_ZERO, GX_TEV_ADD, GX_TEVREG0, ONE );
+						}
+						else
+							TEV_setAlpha( cur, GX_CA_KONST, GX_CA_ZERO, TEVArgs[p].TEV_alphaIn, GX_CA_ZERO, GX_TEV_ADD, GX_TEVREG0, ONE, p );
+						prod = cur++;
+					}
+					else
+					{
+						//A0 = A0 - p
+						TEV_setAlpha( cur, TEVArgs[p].TEV_alphaIn, GX_CA_ZERO, GX_CA_ZERO, GX_CA_A0, GX_TEV_SUB, GX_TEVREG0, p );
+						prod = cur++;
+					}
+					break;
+				case MUL:
+					//A0 = A0 * p
+					TEV_clampAlpha( prod );
+					TEV_setAlpha( cur, GX_CA_ZERO, GX_CA_A0, TEVArgs[p].TEV_alphaIn, GX_CA_ZERO, GX_TEV_ADD, GX_TEVREG0, p );
+					prod = cur++;
+					break;
+				case ADD:
+					//A0 = A0 + p
+					TEV_setAlpha( cur, TEVArgs[p].TEV_alphaIn, GX_CA_ZERO, GX_CA_ZERO, GX_CA_A0, GX_TEV_ADD, GX_TEVREG0, p );
+					prod = cur++;
+					break;
+				case INTER:
+				{
+					// p1*p3 + p2*(1 - p3)
+					int p1 = op->param1, p2 = op->param2, p3 = op->param3;
+					u8 tex = TEV_stageTex( p1, p2, p3 );
+					if (tex != TEV_TEXCONFLICT && TEV_stageKonst( true, p1, p2, p3 ) != TEV_KCONFLICT)
+					{
+						TEV_setAlpha( cur, TEVArgs[p2].TEV_alphaIn, TEVArgs[p1].TEV_alphaIn, TEVArgs[p3].TEV_alphaIn, GX_CA_ZERO,
+							GX_TEV_ADD, GX_TEVREG0, p1, p2, p3 );
+						prod = cur++;
+						break;
+					}
+					if (tex == TEV_TEXCONFLICT && j == 0)
+					{
+						// Both textures: one arg to A0 first (free, as INTER
+						//   is the first op), the other two in the next stage
+						int q[3] = { p1, p2, p3 };
+						int s;
+						for (s = 0; s < 3; s++)
+						{
+							int o1 = q[(s+1)%3], o2 = q[(s+2)%3];
+							if (TEV_stageTex( o1, o2 ) != TEV_TEXCONFLICT &&
+							    TEV_stageKonst( true, o1, o2 ) != TEV_KCONFLICT)
+								break;
+						}
+						if (s < 3)
+						{
+							u8 in[3];
+							for (int k = 0; k < 3; k++)
+								in[k] = (k == s) ? (u8)GX_CA_A0 : TEVArgs[q[k]].TEV_alphaIn;
+							TEV_setAlpha( cur, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO, TEVArgs[q[s]].TEV_alphaIn, GX_TEV_ADD, GX_TEVREG0, q[s] );
+							prod = cur++;
+							TEV_clampAlpha( prod );
+							TEV_setAlpha( cur, in[1], in[0], in[2], GX_CA_ZERO, GX_TEV_ADD, GX_TEVREG0,
+								q[(s+1)%3], q[(s+2)%3] );
+							prod = cur++;
+							break;
+						}
+					}
+					//A0 = p2*(1 - p3)
+					TEV_setAlpha( cur, TEVArgs[p2].TEV_alphaIn, GX_CA_ZERO, TEVArgs[p3].TEV_alphaIn, GX_CA_ZERO,
+						GX_TEV_ADD, GX_TEVREG0, p2, p3 );
+					prod = cur++;
+					//A0 = A0 + p1*p3
+					TEV_setAlpha( cur, GX_CA_ZERO, TEVArgs[p1].TEV_alphaIn, TEVArgs[p3].TEV_alphaIn, GX_CA_A0,
+						GX_TEV_ADD, GX_TEVREG0, p1, p3 );
+					prod = cur++;
+					break;
+				}
+			}
+		}
+
+		if (j >= st->numOps - 1 && cur > 0 && prod < TEV_BUILD_STAGES)
+		{
+			// End of the cycle: its result to APREV
+			TEVb.TEVstage[prod].alphaClamp = GX_ENABLE;
+			TEVb.TEVstage[prod].alphaTevRegOut = GX_TEVPREV;
+		}
+	}
+}
+
+// One combiner cycle of color: as TEV_compileAlpha
+static void TEV_compileColor( CombinerStage *st, u8 &cur, u8 &prod, bool exact )
+{
+	for (int j = 0; j < st->numOps; j++)
+	{
+		CombinerOp *op = &st->op[j];
+
+		if (exact && ((st->numOps - j) >= 3) &&
+		    (op[0].op == SUB) && (op[1].op == MUL) && (op[2].op == ADD))
+		{
+			int B = op[0].param1, C = op[1].param1, D = op[2].param1;
+
+			// The producer of C0, before any skip stage is inserted
+			TEV_clampColor( prod );
+			if ((B == K4) && (C == K5))
+			{
+				//C0 = D + A*K5
+				TEV_alignColor( cur, C, D );
+				TEV_setColor( cur, GX_CC_ZERO, GX_CC_C0, TEVArgs[C].TEV_colorIn, TEVArgs[D].TEV_colorIn,
+					GX_TEV_ADD, GX_TEVREG0, TEVArgs[C].KonstAAA || TEVArgs[D].KonstAAA, C, D );
+				prod = cur++;
+				//C0 = C0 - K4*K5 (K5's konst alpha holds K4*K5)
+				TEV_setColor( cur, TEVArgs[C].TEV_colorIn, GX_CC_ZERO, GX_CC_ZERO, GX_CC_C0,
+					GX_TEV_SUB, GX_TEVREG0, TRUE, C );
+				prod = cur++;
+			}
+			else if ((TEV_stageTex( C, D ) == TEV_TEXCONFLICT || TEV_stageTex( B, C ) == TEV_TEXCONFLICT) &&
+			         !TEV_opsRead( st, j, COMBINED, COMBINED ))
+			{
+				// C (a texture) to CPREV, free until the cycle's end
+				TEV_alignColor( cur, C );
+				TEV_setColor( cur++, GX_CC_ZERO, GX_CC_ZERO, GX_CC_ZERO, TEVArgs[C].TEV_colorIn,
+					GX_TEV_ADD, GX_TEVPREV, TEVArgs[C].KonstAAA, C );
+				//C0 = D + A*C
+				TEV_alignColor( cur, D );
+				TEV_setColor( cur, GX_CC_ZERO, GX_CC_C0, GX_CC_CPREV, TEVArgs[D].TEV_colorIn,
+					GX_TEV_ADD, GX_TEVREG0, TEVArgs[D].KonstAAA, D );
+				prod = cur++;
+				//C0 = C0 - B*C
+				TEV_alignColor( cur, B );
+				TEV_setColor( cur, GX_CC_ZERO, TEVArgs[B].TEV_colorIn, GX_CC_CPREV, GX_CC_C0,
+					GX_TEV_SUB, GX_TEVREG0, TEVArgs[B].KonstAAA, B );
+				prod = cur++;
+			}
+			else
+			{
+				//C0 = D + A*C
+				TEV_alignColor( cur, C, D );
+				TEV_setColor( cur, GX_CC_ZERO, GX_CC_C0, TEVArgs[C].TEV_colorIn, TEVArgs[D].TEV_colorIn,
+					GX_TEV_ADD, GX_TEVREG0, TEVArgs[C].KonstAAA || TEVArgs[D].KonstAAA, C, D );
+				prod = cur++;
+				//C0 = C0 - B*C
+				TEV_alignColor( cur, B, C );
+				TEV_setColor( cur, GX_CC_ZERO, TEVArgs[B].TEV_colorIn, TEVArgs[C].TEV_colorIn, GX_CC_C0,
+					GX_TEV_SUB, GX_TEVREG0, TEVArgs[B].KonstAAA || TEVArgs[C].KonstAAA, B, C );
+				prod = cur++;
+			}
+			j += 2;
+		}
+		else
+		{
+			int p = op->param1;
+			switch (op->op)
+			{
+				case LOAD:
+					TEV_alignColor( cur, p );
+					TEV_setColor( cur, GX_CC_ZERO, GX_CC_ZERO, GX_CC_ZERO, TEVArgs[p].TEV_colorIn,
+						GX_TEV_ADD, GX_TEVREG0, TEVArgs[p].KonstAAA, p );
+					prod = cur++;
+					break;
+				case SUB:
+					if ((j > 0) && (op[-1].op == LOAD) && (op[-1].param1 == ONE))
+					{
+						//C0 = 1 - p, in place of the load of one
+						cur--;
+						TEV_alignColor( cur, p );
+						TEV_setColor( cur, GX_CC_ONE, GX_CC_ZERO, TEVArgs[p].TEV_colorIn, GX_CC_ZERO,
+							GX_TEV_ADD, GX_TEVREG0, TEVArgs[p].KonstAAA, p );
+					}
+					else
+					{
+						TEV_alignColor( cur, p );
+						TEV_setColor( cur, TEVArgs[p].TEV_colorIn, GX_CC_ZERO, GX_CC_ZERO, GX_CC_C0,
+							GX_TEV_SUB, GX_TEVREG0, TEVArgs[p].KonstAAA, p );
+					}
+					prod = cur++;
+					break;
+				case MUL:
+					// The producer of C0, before any skip stage is inserted
+					TEV_clampColor( prod );
+					TEV_alignColor( cur, p );
+					TEV_setColor( cur, GX_CC_ZERO, GX_CC_C0, TEVArgs[p].TEV_colorIn, GX_CC_ZERO,
+						GX_TEV_ADD, GX_TEVREG0, TEVArgs[p].KonstAAA, p );
+					prod = cur++;
+					break;
+				case ADD:
+					TEV_alignColor( cur, p );
+					TEV_setColor( cur, TEVArgs[p].TEV_colorIn, GX_CC_ZERO, GX_CC_ZERO, GX_CC_C0,
+						GX_TEV_ADD, GX_TEVREG0, TEVArgs[p].KonstAAA, p );
+					prod = cur++;
+					break;
+				case INTER:
+				{
+					int p1 = op->param1, p2 = op->param2, p3 = op->param3;
+					bool aaa = TEVArgs[p1].KonstAAA || TEVArgs[p2].KonstAAA || TEVArgs[p3].KonstAAA;
+					u8 tex = TEV_stageTex( p1, p2, p3 );
+					if (tex != TEV_TEXCONFLICT && TEV_stageKonst( false, p1, p2, p3 ) != TEV_KCONFLICT)
+					{
+						TEV_alignColor( cur, p1, p2, p3 );
+						TEV_setColor( cur, TEVArgs[p2].TEV_colorIn, TEVArgs[p1].TEV_colorIn, TEVArgs[p3].TEV_colorIn, GX_CC_ZERO,
+							GX_TEV_ADD, GX_TEVREG0, aaa, p1, p2, p3 );
+						prod = cur++;
+						break;
+					}
+					if (tex == TEV_TEXCONFLICT && j == 0)
+					{
+						// Both textures: one arg to C0 first (free, as INTER
+						//   is the first op), the other two in the next stage
+						int q[3] = { p1, p2, p3 };
+						int s;
+						for (s = 0; s < 3; s++)
+						{
+							int o1 = q[(s+1)%3], o2 = q[(s+2)%3];
+							if (TEV_stageTex( o1, o2 ) != TEV_TEXCONFLICT &&
+							    TEV_stageKonst( false, o1, o2 ) != TEV_KCONFLICT)
+								break;
+						}
+						if (s < 3)
+						{
+							u8 in[3];
+							for (int k = 0; k < 3; k++)
+								in[k] = (k == s) ? (u8)GX_CC_C0 : TEVArgs[q[k]].TEV_colorIn;
+							TEV_alignColor( cur, q[s] );
+							TEV_setColor( cur, GX_CC_ZERO, GX_CC_ZERO, GX_CC_ZERO, TEVArgs[q[s]].TEV_colorIn,
+								GX_TEV_ADD, GX_TEVREG0, TEVArgs[q[s]].KonstAAA, q[s] );
+							prod = cur++;
+							TEV_clampColor( prod );
+							TEV_alignColor( cur, q[(s+1)%3], q[(s+2)%3] );
+							TEV_setColor( cur, in[1], in[0], in[2], GX_CC_ZERO, GX_TEV_ADD, GX_TEVREG0, aaa,
+								q[(s+1)%3], q[(s+2)%3] );
+							prod = cur++;
+							break;
+						}
+					}
+					//C0 = p2*(1 - p3)
+					TEV_alignColor( cur, p2, p3 );
+					TEV_setColor( cur, TEVArgs[p2].TEV_colorIn, GX_CC_ZERO, TEVArgs[p3].TEV_colorIn, GX_CC_ZERO,
+						GX_TEV_ADD, GX_TEVREG0, TEVArgs[p2].KonstAAA || TEVArgs[p3].KonstAAA, p2, p3 );
+					prod = cur++;
+					//C0 = C0 + p1*p3
+					TEV_alignColor( cur, p1, p3 );
+					TEV_setColor( cur, GX_CC_ZERO, TEVArgs[p1].TEV_colorIn, TEVArgs[p3].TEV_colorIn, GX_CC_C0,
+						GX_TEV_ADD, GX_TEVREG0, TEVArgs[p1].KonstAAA || TEVArgs[p3].KonstAAA, p1, p3 );
+					prod = cur++;
+					break;
+				}
+			}
+		}
+
+		if (j >= st->numOps - 1 && cur > 0 && prod < TEV_BUILD_STAGES)
+		{
+			// End of the cycle: its result to CPREV
+			TEVb.TEVstage[prod].colorClamp = GX_ENABLE;
+			TEVb.TEVstage[prod].colorTevRegOut = GX_TEVPREV;
+		}
+	}
+}
+
+// Compile into TEVb; returns the number of stages
+static u8 TEV_compile( Combiner *color, Combiner *alpha, bool exact )
+{
+	for (int i = 0; i < TEV_MAX_CONST; i++)
+		TEVb.TEVconstant[i] = NULL_CONST_REG;
+	TEVb.numConst = 0;
+	TEVb.overflow = false;
+
+	for (int i = 0; i < TEV_BUILD_STAGES; i++)
+	{
+		TEVb.TEVstage[i].texmap = GX_TEXMAP_NULL;
+		TEVb.TEVstage[i].texcoord = GX_TEXCOORDNULL;
+		TEVb.TEVstage[i].color = GX_COLOR0A0;
+		TEVb.TEVstage[i].colorClamp = GX_DISABLE;
+		TEVb.TEVstage[i].alphaClamp = GX_DISABLE;
 	}
 
-//SetAlphaTEVskip(tevstage)
-#define SetAlphaTEVskip(tevstage) \
-	TEVcombiner->TEVstage[tevstage].alphaA = GX_CA_ZERO; \
-	TEVcombiner->TEVstage[tevstage].alphaB = GX_CA_ZERO; \
-	TEVcombiner->TEVstage[tevstage].alphaC = GX_CA_ZERO; \
-	TEVcombiner->TEVstage[tevstage].alphaD = tevstage == GX_TEVSTAGE0 ? GX_CA_ZERO : GX_CA_APREV; \
-	TEVcombiner->TEVstage[tevstage].alphaTevop = GX_TEV_ADD; \
-	TEVcombiner->TEVstage[tevstage].alphaTevRegOut = GX_TEVPREV; \
-	TEVcombiner->TEVstage[tevstage].tevKAlphaSel = GX_TEV_KASEL_1; 
+	int rounds = max( color->numStages, alpha->numStages );
+	u8 curA = 0, curC = 0, prodA = 0, prodC = 0;
 
-//SetColorTEV(tevstage, colorA, colorB, colorC, colorD, TEVop, colorTEX, colorCONST, selC_RGBAAA, CoutReg)
-#define SetColorTEV(tevstage, ColorA, ColorB, ColorC, ColorD, TEVop, colorTEX, colorCONST, KonstisAAA, CoutReg) \
-	TEVcombiner->TEVstage[tevstage].colorA = ColorA; \
-	TEVcombiner->TEVstage[tevstage].colorB = ColorB; \
-	TEVcombiner->TEVstage[tevstage].colorC = ColorC; \
-	TEVcombiner->TEVstage[tevstage].colorD = ColorD; \
-	TEVcombiner->TEVstage[tevstage].colorTevop = TEVop; \
-	TEVcombiner->TEVstage[tevstage].colorTevRegOut = CoutReg; \
-	if (TEVcombiner->TEVstage[tevstage].texcoord == GX_TEXMAP_NULL) TEVcombiner->TEVstage[tevstage].texcoord = colorTEX; \
-	if (TEVcombiner->TEVstage[tevstage].texmap == GX_TEXMAP_NULL) TEVcombiner->TEVstage[tevstage].texmap = colorTEX; \
-	TEVcombiner->TEVstage[tevstage].color = GX_COLOR0A0; \
-	TEVcombiner->TEVstage[tevstage].tevKColSel = GX_TEV_KCSEL_1; \
-	if (colorCONST <= TEV_MAX_CONST) \
-	{ \
-		if (TEVcombiner->TEVconstant[colorCONST] == NULL_CONST_REG) \
-		{ \
-			if (TEVcombiner->numConst < MAX_K_REGS) \
-			{ \
-				TEVcombiner->TEVconstant[colorCONST] = TEVcombiner->numConst++; \
-				if(KonstisAAA) 	TEVcombiner->TEVstage[tevstage].tevKColSel = TEVconstRegs[TEVcombiner->TEVconstant[colorCONST]].selC_AAA; \
-				else			TEVcombiner->TEVstage[tevstage].tevKColSel = TEVconstRegs[TEVcombiner->TEVconstant[colorCONST]].selC_RGB; \
-			} \
-		} \
-		else \
-		{ \
-			if(KonstisAAA) 	TEVcombiner->TEVstage[tevstage].tevKColSel = TEVconstRegs[TEVcombiner->TEVconstant[colorCONST]].selC_AAA; \
-			else		 	TEVcombiner->TEVstage[tevstage].tevKColSel = TEVconstRegs[TEVcombiner->TEVconstant[colorCONST]].selC_RGB; \
-		} \
-	} 
+	for (int r = 0; r < rounds && !TEVb.overflow; r++)
+	{
+		// A channel merged into one cycle goes in the last: its color can
+		//   read the other channel's first cycle
+		int ia = r - (rounds - alpha->numStages);
+		int ic = r - (rounds - color->numStages);
+		bool colorReadsAPREV = (ic >= 0) && TEV_opsRead( &color->stage[ic], 0, COMBINED_ALPHA, COMBINED_ALPHA );
 
-//SetColorTEVskip(tevstage)
-#define SetColorTEVskip(tevstage) \
-	TEVcombiner->TEVstage[tevstage].colorA = GX_CC_ZERO; \
-	TEVcombiner->TEVstage[tevstage].colorB = GX_CC_ZERO; \
-	TEVcombiner->TEVstage[tevstage].colorC = GX_CC_ZERO; \
-	TEVcombiner->TEVstage[tevstage].colorD = tevstage == GX_TEVSTAGE0 ? GX_CC_ZERO : GX_CC_CPREV; \
-	TEVcombiner->TEVstage[tevstage].colorTevop = GX_TEV_ADD; \
-	TEVcombiner->TEVstage[tevstage].colorTevRegOut = GX_TEVPREV; \
-	TEVcombiner->TEVstage[tevstage].tevKColSel = GX_TEV_KCSEL_1;
+		if (ia >= 0)
+			TEV_compileAlpha( &alpha->stage[ia], curA, prodA, exact, colorReadsAPREV );
+		if (ic >= 0)
+			TEV_compileColor( &color->stage[ic], curC, prodC, exact );
+
+		if (colorReadsAPREV && (ia >= 0) && (curA < curC) && (prodA < TEV_BUILD_STAGES))
+		{
+			// This cycle's color still reads the previous alpha cycle after
+			//   this alpha cycle ends: hold its result in A0 until then
+			TEVb.TEVstage[prodA].alphaTevRegOut = GX_TEVREG0;
+			while (curA < curC - 1)
+				TEV_skipAlpha( curA++ );
+			TEV_setAlpha( curA, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO, GX_CA_A0, GX_TEV_ADD, GX_TEVPREV );
+			TEV_clampAlpha( curA );
+			prodA = curA++;
+		}
+
+		// Both channels end the cycle in the same stage, so the next cycle
+		//   reads both cycles' results (CPREV, APREV)
+		while (curA < curC)
+			TEV_skipAlpha( curA++ );
+		while (curC < curA)
+			TEV_skipColor( curC++ );
+	}
+
+	if (TEVb.overflow || curA == 0)
+		return 0xFF;
+
+	TEV_clampColor( curC - 1 );	//Clamp the last TEV stage
+	TEV_clampAlpha( curA - 1 );
+	return curA;
+}
+
+// The last resort, for a combiner too big for the TEV: the shade color
+static u8 TEV_compileFallback()
+{
+	for (int i = 0; i < TEV_MAX_CONST; i++)
+		TEVb.TEVconstant[i] = NULL_CONST_REG;
+	TEVb.numConst = 0;
+	TEVb.overflow = false;
+
+	TEVCombinerStage *s = &TEVb.TEVstage[0];
+	s->texmap = GX_TEXMAP_NULL;
+	s->texcoord = GX_TEXCOORDNULL;
+	TEV_setColor( 0, GX_CC_ZERO, GX_CC_ZERO, GX_CC_ZERO, GX_CC_RASC, GX_TEV_ADD, GX_TEVPREV, false );
+	TEV_setAlpha( 0, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO, GX_CA_RASA, GX_TEV_ADD, GX_TEVPREV );
+	s->colorClamp = GX_ENABLE;
+	s->alphaClamp = GX_ENABLE;
+	return 1;
+}
+
+static void TEV_initNoise();
 
 void Init_TEV_combine()	//Called at Combiner Init
 {
@@ -169,6 +723,7 @@ void Init_TEV_combine()	//Called at Combiner Init
 	TextureCache_ActivateDummy( 0 );
 	TextureCache_ActivateDummy( 1 );
 	TextureCache_ActivateDummy( 2 );
+	TEV_initNoise();
 
 	/*
 	if ((OGL.ARB_texture_env_crossbar) || (OGL.NV_texture_env_combine4) || (OGL.ATIX_texture_env_route))
@@ -264,509 +819,45 @@ void Update_TEV_combine_Colors( TEVCombiner *TEVcombiner )	//Called from OGL_Upd
 
 TEVCombiner *Compile_TEV_combine( Combiner *color, Combiner *alpha )
 {
-	u8 alphaTEX, alphaCONST, colorTEX, colorCONST;
-	bool colorCONST_AAA;
-//	bool useT0, useT1;
-//	int curUnitA, curUnitC, combinedUnit; //, iA, iC, jA, jC, numConst;
-	u8 currStageA, currStageC;
+	// The stage count must leave a stage for the Z texture. Without the
+	//   exact (A - B)*C + D a combiner takes fewer stages
+	u8 numStages = TEV_compile( color, alpha, true );
+	if (numStages > TEV_MAX_STAGES - 1)
+		numStages = TEV_compile( color, alpha, false );
+	if (numStages > TEV_MAX_STAGES - 1)
+		numStages = TEV_compileFallback();
 
 	TEVCombiner *TEVcombiner = (TEVCombiner*)malloc( sizeof( TEVCombiner ) );
+	if (!TEVcombiner)
+	{
+		printf("TEV combiner: out of memory\n");
+		abort();
+	}
+
+	for (int i = 0; i < TEV_MAX_CONST; i++)
+		TEVcombiner->TEVconstant[i] = TEVb.TEVconstant[i];
+	TEVcombiner->numConst = TEVb.numConst;
 
 	TEVcombiner->usesT0 = FALSE;
 	TEVcombiner->usesT1 = FALSE;
-
-	for (int i = 0; i < TEV_MAX_CONST; i++)
-		TEVcombiner->TEVconstant[i] = NULL_CONST_REG;
-	TEVcombiner->numConst = 0;
-
-	for (int i = 0; i < TEV_MAX_STAGES; i++)
+	TEVcombiner->usesNoise = FALSE;
+	for (int i = 0; i < numStages; i++)
 	{
-		TEVcombiner->TEVstage[i].texmap = GX_TEXMAP_NULL;
-		TEVcombiner->TEVstage[i].texcoord = GX_TEXCOORDNULL;
-		TEVcombiner->TEVstage[i].color = GX_COLOR0A0;
-		TEVcombiner->TEVstage[i].colorClamp = GX_DISABLE;
-		TEVcombiner->TEVstage[i].alphaClamp = GX_DISABLE;
+		TEVcombiner->TEVstage[i] = TEVb.TEVstage[i];
+		// What the stages sample, so where an arg's texture was lost it isn't loaded
+		TEVcombiner->usesT0 |= TEVb.TEVstage[i].texmap == GX_TEXMAP0;
+		TEVcombiner->usesT1 |= TEVb.TEVstage[i].texmap == GX_TEXMAP1;
+		TEVcombiner->usesNoise |= TEVb.TEVstage[i].texmap == GX_TEXMAP3;
 	}
-
-	currStageA = 0;
-	currStageC = 0;
-//	iA = 0;
-//	iC = 0;
-//	jA = 0;
-//	jC = 0;
-
-	for (int i = 0; i < alpha->numStages; i++)
-	{
-		for (int j = 0; j < alpha->stage[i].numOps; j++)
-		{
-			float sb = 0.0f;
-
-			if (alpha->stage[i].op[j].param1 == PRIMITIVE_ALPHA)
-				sb = gDP.primColor.a;
-			else if (alpha->stage[i].op[j].param1 == ENV_ALPHA)
-				sb = gDP.envColor.a;
-			else if (alpha->stage[i].op[j].param1 == ONE)
-				sb = 1.0f;
-
-			//The following code solves some problems due to (A - B) not being a signed value.
-			//Instead of (A - B)*C + D do A*C - B*C + D
-			if (((alpha->stage[i].numOps - j) >= 3) &&
-				(alpha->stage[i].op[j].op == SUB) &&
-				(alpha->stage[i].op[j+1].op == MUL) &&
-				(alpha->stage[i].op[j+2].op == ADD) &&
-				(sb > 0.5f))
-			{
-				TEVcombiner->usesT0 |= alpha->stage[i].op[j].param1 == TEXEL0_ALPHA;
-				TEVcombiner->usesT1 |= alpha->stage[i].op[j].param1 == TEXEL1_ALPHA;
-				TEVcombiner->usesT0 |= alpha->stage[i].op[j+1].param1 == TEXEL0_ALPHA;
-				TEVcombiner->usesT1 |= alpha->stage[i].op[j+1].param1 == TEXEL1_ALPHA;
-				TEVcombiner->usesT0 |= alpha->stage[i].op[j+2].param1 == TEXEL0_ALPHA;
-				TEVcombiner->usesT1 |= alpha->stage[i].op[j+2].param1 == TEXEL1_ALPHA;
-
-				if (alpha->stage[i].op[j].param1 == ONE)
-				{
-					//TEVstage[currStageA++] -> ( d(param3) - a(param2) * (ONE(param1) - c(PREV)) );
-					alphaTEX = (TEVArgs[alpha->stage[i].op[j+1].param1].TEV_TexCoordMap == GX_TEXMAP_NULL) ?
-						TEVArgs[alpha->stage[i].op[j+2].param1].TEV_TexCoordMap : TEVArgs[alpha->stage[i].op[j+1].param1].TEV_TexCoordMap;
-					alphaCONST = (TEVArgs[alpha->stage[i].op[j+1].param1].TEV_inpType <= TEV_MAX_CONST) ?
-						TEVArgs[alpha->stage[i].op[j+1].param1].TEV_inpType : TEVArgs[alpha->stage[i].op[j+2].param1].TEV_inpType;
-					SetAlphaTEV(currStageA, TEVArgs[alpha->stage[i].op[j+1].param1].TEV_alphaIn, GX_CA_ZERO,
-						GX_CA_A0, TEVArgs[alpha->stage[i].op[j+2].param1].TEV_alphaIn,
-						GX_TEV_SUB, alphaTEX, alphaCONST, GX_TEVREG0);
-					if (currStageA) TEVcombiner->TEVstage[currStageA-1].alphaClamp = GX_ENABLE; //TEVPREV used in Mult!
-					currStageA++;
-					j+=2;
-				}
-				else
-				{
-					//TEVstage[currStageA++] -> ( d(param3) + b(PREV) * c(param2) );
-					alphaTEX = (TEVArgs[alpha->stage[i].op[j+1].param1].TEV_TexCoordMap == GX_TEXMAP_NULL) ?
-						TEVArgs[alpha->stage[i].op[j+2].param1].TEV_TexCoordMap : TEVArgs[alpha->stage[i].op[j+1].param1].TEV_TexCoordMap;
-					alphaCONST = (TEVArgs[alpha->stage[i].op[j+1].param1].TEV_inpType <= TEV_MAX_CONST) ?
-						TEVArgs[alpha->stage[i].op[j+1].param1].TEV_inpType : TEVArgs[alpha->stage[i].op[j+2].param1].TEV_inpType;
-					SetAlphaTEV(currStageA, GX_CC_ZERO, GX_CA_A0, TEVArgs[alpha->stage[i].op[j+1].param1].TEV_alphaIn,
-						TEVArgs[alpha->stage[i].op[j+2].param1].TEV_alphaIn,
-						GX_TEV_ADD, alphaTEX, alphaCONST, GX_TEVREG0);
-					if (currStageA) TEVcombiner->TEVstage[currStageA-1].alphaClamp = GX_ENABLE; //TEVPREV used in Mult!
-					currStageA++;
-					//TEVstage[currStageA++] -> ( d(PREV) - b(param1) * c(param2) );
-					alphaTEX = (TEVArgs[alpha->stage[i].op[j].param1].TEV_TexCoordMap == GX_TEXMAP_NULL) ?
-						TEVArgs[alpha->stage[i].op[j+1].param1].TEV_TexCoordMap : TEVArgs[alpha->stage[i].op[j].param1].TEV_TexCoordMap;
-					alphaCONST = (TEVArgs[alpha->stage[i].op[j].param1].TEV_inpType <= TEV_MAX_CONST) ?
-						TEVArgs[alpha->stage[i].op[j].param1].TEV_inpType : TEVArgs[alpha->stage[i].op[j+1].param1].TEV_inpType;
-					SetAlphaTEV(currStageA, GX_CC_ZERO, TEVArgs[alpha->stage[i].op[j].param1].TEV_alphaIn,
-						TEVArgs[alpha->stage[i].op[j+1].param1].TEV_alphaIn, GX_CA_A0,
-						GX_TEV_SUB, alphaTEX, alphaCONST, GX_TEVREG0);
-					currStageA++;
-					j+=2;
-				}
-			}
-			else
-			{
-				TEVcombiner->usesT0 |= alpha->stage[i].op[j].param1 == TEXEL0_ALPHA;
-				TEVcombiner->usesT1 |= alpha->stage[i].op[j].param1 == TEXEL1_ALPHA;
-
-				switch (alpha->stage[i].op[j].op)
-				{
-					case LOAD:
-						//TEVstage[currStageA++] -> ( d(param1) )
-						SetAlphaTEV(currStageA, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO, TEVArgs[alpha->stage[i].op[j].param1].TEV_alphaIn, 
-							GX_TEV_ADD, TEVArgs[alpha->stage[i].op[j].param1].TEV_TexCoordMap, TEVArgs[alpha->stage[i].op[j].param1].TEV_inpType, GX_TEVREG0);
-						currStageA++;
-						break;
-					case SUB:
-						//TODO: Fix alpha input == ONE cases.
-						if ( (alpha->stage[i].op[j-1].param1 == ONE) && (alpha->stage[i].op[j-1].op == LOAD) )
-						{
-							currStageA--;
-							//TEVstage[currStageA++] -> ( ONE(param1) - c(param2) );
-							SetAlphaTEV(currStageA, GX_CA_KONST, GX_CA_ZERO, TEVArgs[alpha->stage[i].op[j].param1].TEV_alphaIn, GX_CA_ZERO,
-								GX_TEV_ADD, TEVArgs[alpha->stage[i].op[j].param1].TEV_TexCoordMap, TEVArgs[alpha->stage[i].op[j].param1].TEV_inpType, GX_TEVREG0);
-							currStageA++;
-						}
-						else
-						{
-							//TEVstage[currStageA++] -> ( d(PREV) - a(param1) );
-							SetAlphaTEV(currStageA, TEVArgs[alpha->stage[i].op[j].param1].TEV_alphaIn, GX_CA_ZERO, GX_CA_ZERO, GX_CA_A0,
-								GX_TEV_SUB, TEVArgs[alpha->stage[i].op[j].param1].TEV_TexCoordMap, TEVArgs[alpha->stage[i].op[j].param1].TEV_inpType, GX_TEVREG0);
-							currStageA++;
-						}
-						break;
-					case MUL:
-						//TEVstage[currStageA++] -> ( b(PREV) * c(param1) );
-						SetAlphaTEV(currStageA, GX_CA_ZERO, GX_CA_A0, TEVArgs[alpha->stage[i].op[j].param1].TEV_alphaIn, GX_CA_ZERO,
-							GX_TEV_ADD, TEVArgs[alpha->stage[i].op[j].param1].TEV_TexCoordMap, TEVArgs[alpha->stage[i].op[j].param1].TEV_inpType, GX_TEVREG0);
-						if (currStageA) TEVcombiner->TEVstage[currStageA-1].alphaClamp = GX_ENABLE; //TEVPREV used in Mult!
-						currStageA++;
-						break;
-					case ADD:
-						//TEVstage[currStageA++] -> ( d(PREV) + a(param1) );
-						SetAlphaTEV(currStageA, TEVArgs[alpha->stage[i].op[j].param1].TEV_alphaIn, GX_CA_ZERO, GX_CA_ZERO, GX_CA_A0,
-							GX_TEV_ADD, TEVArgs[alpha->stage[i].op[j].param1].TEV_TexCoordMap, TEVArgs[alpha->stage[i].op[j].param1].TEV_inpType, GX_TEVREG0);
-						currStageA++;
-						break;
-					case INTER:
-						TEVcombiner->usesT0 |= (alpha->stage[i].op[j].param2 == TEXEL0_ALPHA) || (alpha->stage[i].op[j].param3 == TEXEL0_ALPHA);
-						TEVcombiner->usesT1 |= (alpha->stage[i].op[j].param2 == TEXEL1_ALPHA) || (alpha->stage[i].op[j].param3 == TEXEL1_ALPHA);
-
-						if (	!(((TEVArgs[alpha->stage[i].op[j].param1].TEV_TexCoordMap == GX_TEXMAP0) ||
-								(TEVArgs[alpha->stage[i].op[j].param2].TEV_TexCoordMap == GX_TEXMAP0) ||
-								(TEVArgs[alpha->stage[i].op[j].param3].TEV_TexCoordMap == GX_TEXMAP0)) && 
-								((TEVArgs[alpha->stage[i].op[j].param1].TEV_TexCoordMap == GX_TEXMAP1) ||
-								(TEVArgs[alpha->stage[i].op[j].param2].TEV_TexCoordMap == GX_TEXMAP1) ||
-								(TEVArgs[alpha->stage[i].op[j].param3].TEV_TexCoordMap == GX_TEXMAP1))) && //!(TEX0 && TEX1)
-								!(((TEVArgs[alpha->stage[i].op[j].param1].TEV_inpType <= TEV_MAX_CONST) && //!(>1 unique constants)
-								(TEVArgs[alpha->stage[i].op[j].param2].TEV_inpType <= TEV_MAX_CONST) &&
-								(TEVArgs[alpha->stage[i].op[j].param1].TEV_inpType != TEVArgs[alpha->stage[i].op[j].param2].TEV_inpType)) ||
-								((TEVArgs[alpha->stage[i].op[j].param1].TEV_inpType <= TEV_MAX_CONST) &&
-								(TEVArgs[alpha->stage[i].op[j].param3].TEV_inpType <= TEV_MAX_CONST) &&
-								(TEVArgs[alpha->stage[i].op[j].param1].TEV_inpType != TEVArgs[alpha->stage[i].op[j].param3].TEV_inpType)) ||
-								((TEVArgs[alpha->stage[i].op[j].param2].TEV_inpType <= TEV_MAX_CONST) &&
-								(TEVArgs[alpha->stage[i].op[j].param3].TEV_inpType <= TEV_MAX_CONST) &&
-								(TEVArgs[alpha->stage[i].op[j].param2].TEV_inpType != TEVArgs[alpha->stage[i].op[j].param3].TEV_inpType))))
-						{ //This can be done in 1 TEV Stage
-							//TEVstage[currStageA++] -> a(param2)*(1 - c(param3)) + b(param1)*c(param3);
-							alphaTEX = GX_TEXMAP_NULL;
-							alphaTEX = ((TEVArgs[alpha->stage[i].op[j].param1].TEV_TexCoordMap == GX_TEXMAP0) ||
-								(TEVArgs[alpha->stage[i].op[j].param2].TEV_TexCoordMap == GX_TEXMAP0) ||
-								(TEVArgs[alpha->stage[i].op[j].param3].TEV_TexCoordMap == GX_TEXMAP0)) ? GX_TEXMAP0 : alphaTEX;
-							alphaTEX = ((TEVArgs[alpha->stage[i].op[j].param1].TEV_TexCoordMap == GX_TEXMAP1) ||
-								(TEVArgs[alpha->stage[i].op[j].param2].TEV_TexCoordMap == GX_TEXMAP1) ||
-								(TEVArgs[alpha->stage[i].op[j].param3].TEV_TexCoordMap == GX_TEXMAP1)) ? GX_TEXMAP1 : alphaTEX;
-							alphaCONST = TEV_MAX_CONST + 1;
-							alphaCONST = (TEVArgs[alpha->stage[i].op[j].param1].TEV_inpType <= TEV_MAX_CONST) ?
-								TEVArgs[alpha->stage[i].op[j].param1].TEV_inpType : alphaCONST;
-							alphaCONST = (TEVArgs[alpha->stage[i].op[j].param2].TEV_inpType <= TEV_MAX_CONST) ?
-								TEVArgs[alpha->stage[i].op[j].param2].TEV_inpType : alphaCONST;
-							alphaCONST = (TEVArgs[alpha->stage[i].op[j].param3].TEV_inpType <= TEV_MAX_CONST) ?
-								TEVArgs[alpha->stage[i].op[j].param3].TEV_inpType : alphaCONST;
-							SetAlphaTEV(currStageA, TEVArgs[alpha->stage[i].op[j].param2].TEV_alphaIn, 
-								TEVArgs[alpha->stage[i].op[j].param1].TEV_alphaIn, TEVArgs[alpha->stage[i].op[j].param3].TEV_alphaIn, GX_CA_ZERO,
-								GX_TEV_ADD, alphaTEX, alphaCONST, GX_TEVREG0);
-							currStageA++;
-						}
-						else
-						{
-							//TEVstage[currStageA++] -> ( a(param2) * (1 - c(param3)) );
-							alphaTEX = (TEVArgs[alpha->stage[i].op[j].param2].TEV_TexCoordMap == GX_TEXMAP_NULL) ? 
-								TEVArgs[alpha->stage[i].op[j].param3].TEV_TexCoordMap : TEVArgs[alpha->stage[i].op[j].param2].TEV_TexCoordMap;
-							alphaCONST = (TEVArgs[alpha->stage[i].op[j].param2].TEV_inpType <= TEV_MAX_CONST) ?
-								TEVArgs[alpha->stage[i].op[j].param2].TEV_inpType : TEVArgs[alpha->stage[i].op[j].param3].TEV_inpType;
-							SetAlphaTEV(currStageA, TEVArgs[alpha->stage[i].op[j].param2].TEV_alphaIn, GX_CA_ZERO,
-								TEVArgs[alpha->stage[i].op[j].param3].TEV_alphaIn, GX_CA_ZERO,
-								GX_TEV_ADD, alphaTEX, alphaCONST, GX_TEVREG0);
-							currStageA++;
-							//TEVstage[currStageA++] -> ( d(PREV) + b(param1) * c(param3) );
-							alphaTEX = (TEVArgs[alpha->stage[i].op[j].param1].TEV_TexCoordMap == GX_TEXMAP_NULL) ? 
-								TEVArgs[alpha->stage[i].op[j].param3].TEV_TexCoordMap : TEVArgs[alpha->stage[i].op[j].param1].TEV_TexCoordMap;
-							alphaCONST = (TEVArgs[alpha->stage[i].op[j].param1].TEV_inpType <= TEV_MAX_CONST) ?
-								TEVArgs[alpha->stage[i].op[j].param1].TEV_inpType : TEVArgs[alpha->stage[i].op[j].param3].TEV_inpType;
-							SetAlphaTEV(currStageA, GX_CA_ZERO, TEVArgs[alpha->stage[i].op[j].param1].TEV_alphaIn,
-								TEVArgs[alpha->stage[i].op[j].param3].TEV_alphaIn, GX_CA_A0,
-								GX_TEV_ADD, alphaTEX, alphaCONST, GX_TEVREG0);
-							currStageA++;
-						}
-						break;
-				}
-			}
-			if (j == alpha->stage[i].numOps-1)
-			{
-				TEVcombiner->TEVstage[currStageA-1].alphaClamp = GX_ENABLE;
-				TEVcombiner->TEVstage[currStageA-1].alphaTevRegOut = GX_TEVPREV;
-			}
-		}
-	}
-
-	for (int i = 0; i < color->numStages; i++)
-	{
-		for (int j = 0; j < color->stage[i].numOps; j++)
-		{
-			float sb = 0.0f;
-
-			if (color->stage[i].op[j].param1 == PRIMITIVE)
-				sb = (gDP.primColor.r + gDP.primColor.b + gDP.primColor.g) / 3.0f;
-			else if (color->stage[i].op[j].param1 == ENVIRONMENT)
-				sb = (gDP.envColor.r + gDP.envColor.b + gDP.envColor.g) / 3.0f;
-			else if ((color->stage[i].op[j].param1 == K4) &&
-				(color->stage[i].op[j+1].param1 == K5))
-				sb = 1.0f;
-
-			// This helps with problems caused by not using signed values between texture units
-			//Instead of (A - B)*C + D do A*C - B*C + D
-			if (((color->stage[i].numOps - j) >= 3) &&
-				(color->stage[i].op[j].op == SUB) &&
-				(color->stage[i].op[j+1].op == MUL) &&
-				(color->stage[i].op[j+2].op == ADD) &&
-				(sb > 0.5f))
-			{
-				TEVcombiner->usesT0 |= ((color->stage[i].op[j].param1 == TEXEL0)   || (color->stage[i].op[j].param1 == TEXEL0_ALPHA));
-				TEVcombiner->usesT1 |= ((color->stage[i].op[j].param1 == TEXEL1)   || (color->stage[i].op[j].param1 == TEXEL1_ALPHA));
-				TEVcombiner->usesT0 |= ((color->stage[i].op[j+1].param1 == TEXEL0) || (color->stage[i].op[j+1].param1 == TEXEL0_ALPHA));
-				TEVcombiner->usesT1 |= ((color->stage[i].op[j+1].param1 == TEXEL1) || (color->stage[i].op[j+1].param1 == TEXEL1_ALPHA));
-				TEVcombiner->usesT0 |= ((color->stage[i].op[j+2].param1 == TEXEL0) || (color->stage[i].op[j+2].param1 == TEXEL0_ALPHA));
-				TEVcombiner->usesT1 |= ((color->stage[i].op[j+2].param1 == TEXEL1) || (color->stage[i].op[j+2].param1 == TEXEL1_ALPHA));
-
-				//TEVstage[currStageC++] -> ( d(param3) + b(PREV) * c(param2) );
-				colorTEX = (TEVArgs[color->stage[i].op[j+1].param1].TEV_TexCoordMap == GX_TEXMAP_NULL) ?
-					TEVArgs[color->stage[i].op[j+2].param1].TEV_TexCoordMap : TEVArgs[color->stage[i].op[j+1].param1].TEV_TexCoordMap;
-				colorCONST = (TEVArgs[color->stage[i].op[j+1].param1].TEV_inpType <= TEV_MAX_CONST) ?
-					TEVArgs[color->stage[i].op[j+1].param1].TEV_inpType : TEVArgs[color->stage[i].op[j+2].param1].TEV_inpType;
-				//TODO: The following would break if both RGB and AAA versions of the same constant are used.
-				colorCONST_AAA = TEVArgs[color->stage[i].op[j+1].param1].KonstAAA || TEVArgs[color->stage[i].op[j+2].param1].KonstAAA;
-				while((TEVcombiner->TEVstage[currStageC].texmap != GX_TEXMAP_NULL) &&
-					(TEVcombiner->TEVstage[currStageC].texmap != colorTEX))
-				{
-					SetColorTEVskip(currStageC);
-					currStageC++;
-				}
-				SetColorTEV(currStageC, GX_CC_ZERO, GX_CC_C0, TEVArgs[color->stage[i].op[j+1].param1].TEV_colorIn,
-					TEVArgs[color->stage[i].op[j+2].param1].TEV_colorIn,
-					GX_TEV_ADD, colorTEX, colorCONST, colorCONST_AAA, GX_TEVREG0);
-				if (currStageC) TEVcombiner->TEVstage[currStageC-1].colorClamp = GX_ENABLE; //TEVPREV used in Mult!
-				currStageC++;
-
-				if ((color->stage[i].op[j].param1 == K4) &&
-					(color->stage[i].op[j+1].param1 == K5))
-				{
-					//TEVstage[currStageC++] -> ( d(PREV) - b(param1) * c(param2) );
-					SetColorTEV(currStageC, TEVArgs[color->stage[i].op[j+1].param1].TEV_colorIn, GX_CC_ZERO, GX_CC_ZERO, GX_CC_C0,
-						GX_TEV_SUB, TEVArgs[color->stage[i].op[j+1].param1].TEV_TexCoordMap, TEVArgs[color->stage[i].op[j+1].param1].TEV_inpType, TRUE, GX_TEVREG0);
-					currStageC++;
-					j+=2;
-				}
-				else
-				{
-					//TEVstage[currStageC++] -> ( d(PREV) - b(param1) * c(param2) );
-					colorTEX = (TEVArgs[color->stage[i].op[j].param1].TEV_TexCoordMap == GX_TEXMAP_NULL) ?
-						TEVArgs[color->stage[i].op[j+1].param1].TEV_TexCoordMap : TEVArgs[color->stage[i].op[j].param1].TEV_TexCoordMap;
-					colorCONST = (TEVArgs[color->stage[i].op[j].param1].TEV_inpType <= TEV_MAX_CONST) ?
-						TEVArgs[color->stage[i].op[j].param1].TEV_inpType : TEVArgs[color->stage[i].op[j+1].param1].TEV_inpType;
-					//TODO: The following would break if both RGB and AAA versions of the same constant are used.
-					colorCONST_AAA = TEVArgs[color->stage[i].op[j].param1].KonstAAA || TEVArgs[color->stage[i].op[j+1].param1].KonstAAA;
-					while((TEVcombiner->TEVstage[currStageC].texmap != GX_TEXMAP_NULL) &&
-						(TEVcombiner->TEVstage[currStageC].texmap != colorTEX))
-					{
-						SetColorTEVskip(currStageC);
-						currStageC++;
-					}
-					SetColorTEV(currStageC, GX_CC_ZERO, TEVArgs[color->stage[i].op[j].param1].TEV_colorIn,
-						TEVArgs[color->stage[i].op[j+1].param1].TEV_colorIn, GX_CC_C0,
-						GX_TEV_SUB, colorTEX, colorCONST, colorCONST_AAA, GX_TEVREG0);
-					currStageC++;
-					j+=2;
-				}
-			}
-			else
-			{
-				TEVcombiner->usesT0 |= ((color->stage[i].op[j].param1 == TEXEL0) || (color->stage[i].op[j].param1 == TEXEL0_ALPHA));
-				TEVcombiner->usesT1 |= ((color->stage[i].op[j].param1 == TEXEL1) || (color->stage[i].op[j].param1 == TEXEL1_ALPHA));
-
-				switch (color->stage[i].op[j].op)
-				{
-					case LOAD:
-						//TEVstage[currStageC++] -> ( d(param1) )
-						while((TEVArgs[color->stage[i].op[j].param1].TEV_inpType == TEV_TEX) &&
-							(TEVcombiner->TEVstage[currStageC].texmap != GX_TEXMAP_NULL) &&
-							(TEVcombiner->TEVstage[currStageC].texmap != TEVArgs[color->stage[i].op[j].param1].TEV_TexCoordMap))
-						{
-							SetColorTEVskip(currStageC);
-							currStageC++;
-						}
-						SetColorTEV(currStageC, GX_CC_ZERO, GX_CC_ZERO, GX_CC_ZERO, TEVArgs[color->stage[i].op[j].param1].TEV_colorIn,  
-							GX_TEV_ADD, TEVArgs[color->stage[i].op[j].param1].TEV_TexCoordMap, 
-							TEVArgs[color->stage[i].op[j].param1].TEV_inpType, TEVArgs[color->stage[i].op[j].param1].KonstAAA, GX_TEVREG0);
-						currStageC++;
-						break;
-					case SUB:
-						if ( (color->stage[i].op[j-1].param1 == ONE) && (color->stage[i].op[j-1].op == LOAD) )
-						{
-							currStageC--;
-							//TEVstage[currStageC++] -> ( ONE(param1) - c(param2) );
-							while((TEVArgs[color->stage[i].op[j].param1].TEV_inpType == TEV_TEX) &&
-								(TEVcombiner->TEVstage[currStageC].texmap != GX_TEXMAP_NULL) &&
-								(TEVcombiner->TEVstage[currStageC].texmap != TEVArgs[color->stage[i].op[j].param1].TEV_TexCoordMap))
-							{
-								SetColorTEVskip(currStageC);
-								currStageC++;
-							}
-							SetColorTEV(currStageC, GX_CC_ONE, GX_CC_ZERO, TEVArgs[color->stage[i].op[j].param1].TEV_colorIn, GX_CC_ZERO,
-								GX_TEV_ADD, TEVArgs[color->stage[i].op[j].param1].TEV_TexCoordMap, 
-								TEVArgs[color->stage[i].op[j].param1].TEV_inpType, TEVArgs[color->stage[i].op[j].param1].KonstAAA, GX_TEVREG0);
-							currStageC++;
-						}
-						else
-						{
-							//TEVstage[currStageC++] -> ( d(PREV) - a(param1) );
-							while((TEVArgs[color->stage[i].op[j].param1].TEV_inpType == TEV_TEX) &&
-								(TEVcombiner->TEVstage[currStageC].texmap != GX_TEXMAP_NULL) &&
-								(TEVcombiner->TEVstage[currStageC].texmap != TEVArgs[color->stage[i].op[j].param1].TEV_TexCoordMap))
-							{
-								SetColorTEVskip(currStageC);
-								currStageC++;
-							}
-							SetColorTEV(currStageC, TEVArgs[color->stage[i].op[j].param1].TEV_colorIn, GX_CC_ZERO, GX_CC_ZERO, GX_CC_C0,
-								GX_TEV_SUB, TEVArgs[color->stage[i].op[j].param1].TEV_TexCoordMap, 
-								TEVArgs[color->stage[i].op[j].param1].TEV_inpType, TEVArgs[color->stage[i].op[j].param1].KonstAAA, GX_TEVREG0);
-							currStageC++;
-						}
-						break;
-					case MUL:
-						//TEVstage[currStageC++] -> ( b(PREV) * c(param1) );
-						while((TEVArgs[color->stage[i].op[j].param1].TEV_inpType == TEV_TEX) &&
-							(TEVcombiner->TEVstage[currStageC].texmap != GX_TEXMAP_NULL) &&
-							(TEVcombiner->TEVstage[currStageC].texmap != TEVArgs[color->stage[i].op[j].param1].TEV_TexCoordMap))
-						{
-							SetColorTEVskip(currStageC);
-							currStageC++;
-						}
-						SetColorTEV(currStageC, GX_CC_ZERO, GX_CC_C0, TEVArgs[color->stage[i].op[j].param1].TEV_colorIn, GX_CC_ZERO,
-							GX_TEV_ADD, TEVArgs[color->stage[i].op[j].param1].TEV_TexCoordMap, 
-							TEVArgs[color->stage[i].op[j].param1].TEV_inpType, TEVArgs[color->stage[i].op[j].param1].KonstAAA, GX_TEVREG0);
-						if (currStageC) TEVcombiner->TEVstage[currStageC-1].colorClamp = GX_ENABLE; //TEVPREV used in Mult!
-						currStageC++;
-						break;
-					case ADD:
-						//TEVstage[currStageC++] -> ( d(PREV) + a(param1) );
-						while((TEVArgs[color->stage[i].op[j].param1].TEV_inpType == TEV_TEX) &&
-							(TEVcombiner->TEVstage[currStageC].texmap != GX_TEXMAP_NULL) &&
-							(TEVcombiner->TEVstage[currStageC].texmap != TEVArgs[color->stage[i].op[j].param1].TEV_TexCoordMap))
-						{
-							SetColorTEVskip(currStageC);
-							currStageC++;
-						}
-						SetColorTEV(currStageC, TEVArgs[color->stage[i].op[j].param1].TEV_colorIn, GX_CC_ZERO, GX_CC_ZERO, GX_CC_C0,
-							GX_TEV_ADD, TEVArgs[color->stage[i].op[j].param1].TEV_TexCoordMap, 
-							TEVArgs[color->stage[i].op[j].param1].TEV_inpType, TEVArgs[color->stage[i].op[j].param1].KonstAAA, GX_TEVREG0);
-						currStageC++;
-						break;
-					case INTER:
-						TEVcombiner->usesT0 |= (color->stage[i].op[j].param2 == TEXEL0) || (color->stage[i].op[j].param2 == TEXEL0_ALPHA) || (color->stage[i].op[j].param3 == TEXEL0) || (color->stage[i].op[j].param3 == TEXEL0_ALPHA);
-						TEVcombiner->usesT1 |= (color->stage[i].op[j].param2 == TEXEL1) || (color->stage[i].op[j].param2 == TEXEL1_ALPHA) || (color->stage[i].op[j].param3 == TEXEL1) || (color->stage[i].op[j].param3 == TEXEL1_ALPHA);
-
-						if (	!(((TEVArgs[color->stage[i].op[j].param1].TEV_TexCoordMap == GX_TEXMAP0) ||
-								(TEVArgs[color->stage[i].op[j].param2].TEV_TexCoordMap == GX_TEXMAP0) ||
-								(TEVArgs[color->stage[i].op[j].param3].TEV_TexCoordMap == GX_TEXMAP0)) && 
-								((TEVArgs[color->stage[i].op[j].param1].TEV_TexCoordMap == GX_TEXMAP1) ||
-								(TEVArgs[color->stage[i].op[j].param2].TEV_TexCoordMap == GX_TEXMAP1) ||
-								(TEVArgs[color->stage[i].op[j].param3].TEV_TexCoordMap == GX_TEXMAP1))) && //!(TEX0 && TEX1)
-								!(((TEVArgs[color->stage[i].op[j].param1].TEV_inpType <= TEV_MAX_CONST) && //!(>1 unique constants)
-								(TEVArgs[color->stage[i].op[j].param2].TEV_inpType <= TEV_MAX_CONST) &&
-								(TEVArgs[color->stage[i].op[j].param1].TEV_inpType != TEVArgs[color->stage[i].op[j].param2].TEV_inpType)) ||
-								((TEVArgs[color->stage[i].op[j].param1].TEV_inpType <= TEV_MAX_CONST) &&
-								(TEVArgs[color->stage[i].op[j].param3].TEV_inpType <= TEV_MAX_CONST) &&
-								(TEVArgs[color->stage[i].op[j].param1].TEV_inpType != TEVArgs[color->stage[i].op[j].param3].TEV_inpType)) ||
-								((TEVArgs[color->stage[i].op[j].param2].TEV_inpType <= TEV_MAX_CONST) &&
-								(TEVArgs[color->stage[i].op[j].param3].TEV_inpType <= TEV_MAX_CONST) &&
-								(TEVArgs[color->stage[i].op[j].param2].TEV_inpType != TEVArgs[color->stage[i].op[j].param3].TEV_inpType))))
-						{ //This can be done in 1 TEV Stage
-							//TEVstage[currStageC++] -> a(param2)*(1 - c(param3)) + b(param1)*c(param3);
-							colorTEX = GX_TEXMAP_NULL;
-							colorTEX = ((TEVArgs[color->stage[i].op[j].param1].TEV_TexCoordMap == GX_TEXMAP0) ||
-								(TEVArgs[color->stage[i].op[j].param2].TEV_TexCoordMap == GX_TEXMAP0) ||
-								(TEVArgs[color->stage[i].op[j].param3].TEV_TexCoordMap == GX_TEXMAP0)) ? GX_TEXMAP0 : colorTEX;
-							colorTEX = ((TEVArgs[color->stage[i].op[j].param1].TEV_TexCoordMap == GX_TEXMAP1) ||
-								(TEVArgs[color->stage[i].op[j].param2].TEV_TexCoordMap == GX_TEXMAP1) ||
-								(TEVArgs[color->stage[i].op[j].param3].TEV_TexCoordMap == GX_TEXMAP1)) ? GX_TEXMAP1 : colorTEX;
-							colorCONST = TEV_MAX_CONST + 1;
-							colorCONST = (TEVArgs[color->stage[i].op[j].param1].TEV_inpType <= TEV_MAX_CONST) ?
-								TEVArgs[color->stage[i].op[j].param1].TEV_inpType : colorCONST;
-							colorCONST = (TEVArgs[color->stage[i].op[j].param2].TEV_inpType <= TEV_MAX_CONST) ?
-								TEVArgs[color->stage[i].op[j].param2].TEV_inpType : colorCONST;
-							colorCONST = (TEVArgs[color->stage[i].op[j].param3].TEV_inpType <= TEV_MAX_CONST) ?
-								TEVArgs[color->stage[i].op[j].param3].TEV_inpType : colorCONST;
-							//TODO: The following would break if both RGB and AAA versions of the same constant are used.
-							colorCONST_AAA = TEVArgs[color->stage[i].op[j].param1].KonstAAA || TEVArgs[color->stage[i].op[j].param2].KonstAAA || TEVArgs[color->stage[i].op[j].param3].KonstAAA;
-							while((TEVcombiner->TEVstage[currStageC].texmap != GX_TEXMAP_NULL) &&
-								(TEVcombiner->TEVstage[currStageC].texmap != colorTEX))
-							{
-								SetColorTEVskip(currStageC);
-								currStageC++;
-							}
-							SetColorTEV(currStageC, TEVArgs[color->stage[i].op[j].param2].TEV_colorIn, 
-								TEVArgs[color->stage[i].op[j].param1].TEV_colorIn, TEVArgs[color->stage[i].op[j].param3].TEV_colorIn, GX_CC_ZERO,
-								GX_TEV_ADD, colorTEX, colorCONST, colorCONST_AAA, GX_TEVREG0);
-							currStageC++;
-						}
-						else
-						{
-							//TEVstage[currStageC++] -> ( a(param2) * (1 - c(param3)) );
-							colorTEX = (TEVArgs[color->stage[i].op[j].param2].TEV_TexCoordMap == GX_TEXMAP_NULL) ?
-								TEVArgs[color->stage[i].op[j].param3].TEV_TexCoordMap : TEVArgs[color->stage[i].op[j].param2].TEV_TexCoordMap;
-							colorCONST = (TEVArgs[color->stage[i].op[j].param2].TEV_inpType <= TEV_MAX_CONST) ?
-								TEVArgs[color->stage[i].op[j].param2].TEV_inpType : TEVArgs[color->stage[i].op[j].param3].TEV_inpType;
-							//TODO: The following would break if both RGB and AAA versions of the same constant are used.
-							colorCONST_AAA = TEVArgs[color->stage[i].op[j].param2].KonstAAA || TEVArgs[color->stage[i].op[j].param3].KonstAAA;
-							while((TEVcombiner->TEVstage[currStageC].texmap != GX_TEXMAP_NULL) &&
-								(TEVcombiner->TEVstage[currStageC].texmap != colorTEX))
-							{
-								SetColorTEVskip(currStageC);
-								currStageC++;
-							}
-							SetColorTEV(currStageC, TEVArgs[color->stage[i].op[j].param2].TEV_colorIn, GX_CC_ZERO,
-								TEVArgs[color->stage[i].op[j].param3].TEV_colorIn, GX_CC_ZERO,
-								GX_TEV_ADD, colorTEX, colorCONST, colorCONST_AAA, GX_TEVREG0);
-							currStageC++;
-							//TEVstage[currStageC++] -> ( d(PREV) + b(param1) * c(param3) );
-							colorTEX = (TEVArgs[color->stage[i].op[j].param1].TEV_TexCoordMap == GX_TEXMAP_NULL) ?
-								TEVArgs[color->stage[i].op[j].param3].TEV_TexCoordMap : TEVArgs[color->stage[i].op[j].param1].TEV_TexCoordMap;
-							colorCONST = (TEVArgs[color->stage[i].op[j].param1].TEV_inpType <= TEV_MAX_CONST) ?
-								TEVArgs[color->stage[i].op[j].param1].TEV_inpType : TEVArgs[color->stage[i].op[j].param3].TEV_inpType;
-							//TODO: The following would break if both RGB and AAA versions of the same constant are used.
-							colorCONST_AAA = TEVArgs[color->stage[i].op[j].param1].KonstAAA || TEVArgs[color->stage[i].op[j].param3].KonstAAA;
-							while((TEVcombiner->TEVstage[currStageC].texmap != GX_TEXMAP_NULL) &&
-								(TEVcombiner->TEVstage[currStageC].texmap != colorTEX))
-							{
-								SetColorTEVskip(currStageC);
-								currStageC++;
-							}
-							SetColorTEV(currStageC, GX_CC_ZERO, TEVArgs[color->stage[i].op[j].param1].TEV_colorIn,
-								TEVArgs[color->stage[i].op[j].param3].TEV_colorIn, GX_CC_C0,
-								GX_TEV_ADD, colorTEX, colorCONST, colorCONST_AAA, GX_TEVREG0);
-							currStageC++;
-						}
-						break;
-				}
-			}
-			if (j == color->stage[i].numOps-1)
-			{
-				TEVcombiner->TEVstage[currStageC-1].colorClamp = GX_ENABLE;
-				TEVcombiner->TEVstage[currStageC-1].colorTevRegOut = GX_TEVPREV;
-			}
-		}
-	}
-
-	// Increment currStageA and currStageC until we have the same number of Alpha/Color TEV stages.
-	while(currStageA < currStageC)
-	{
-		SetAlphaTEVskip(currStageA);
-		currStageA++;
-	}
-	while(currStageC < currStageA)
-	{
-		SetColorTEVskip(currStageC);
-		currStageC++;
-	}
-	TEVcombiner->TEVstage[currStageC-1].colorClamp = GX_ENABLE; //Clamp the last TEV stage
-	TEVcombiner->TEVstage[currStageA-1].alphaClamp = GX_ENABLE; //Clamp the last TEV stage
 
 	// Store TEV Environment parameters
-	TEVcombiner->numTexGens = 0;		//input for GX_SetNumTexGens(u32 nr)
-	if (TEVcombiner->usesT0) TEVcombiner->numTexGens++;
-	if (TEVcombiner->usesT1) TEVcombiner->numTexGens++;
+	TEVcombiner->numTexGens = TEVcombiner->usesT1 ? 2 : (TEVcombiner->usesT0 ? 1 : 0);	// T1 is TEXCOORD1
 	TEVcombiner->numColChans = 1;	//input for GX_SetNumChans(u8 num)
-	TEVcombiner->numTevStages = currStageA;	//input for GX_SetNumTevStages(u8 num)
+	TEVcombiner->numTevStages = numStages;	//input for GX_SetNumTevStages(u8 num)
 
 #if 0 //def DBGCOMBINE
 	sprintf(txtbuffer,"TEV:%d stages, %d tex, %d chans", TEVcombiner->numTevStages, TEVcombiner->numTexGens, TEVcombiner->numColChans);
 	DEBUG_print(txtbuffer,18);
-
-	for (u8 tevstage = 0; tevstage < TEVcombiner->numTevStages; tevstage++)
-	{
-		sprintf(txtbuffer,"stage%d: tx %d, map %d, col %d; inCol %d, %d, %d, %d; ColorOp %d, ColorOut %d", tevstage, TEVcombiner->TEVstage[tevstage].texcoord, TEVcombiner->TEVstage[tevstage].texmap, TEVcombiner->TEVstage[tevstage].color, TEVcombiner->TEVstage[tevstage].colorA, TEVcombiner->TEVstage[tevstage].colorB, TEVcombiner->TEVstage[tevstage].colorC, TEVcombiner->TEVstage[tevstage].colorD, TEVcombiner->TEVstage[tevstage].colorTevop, TEVcombiner->TEVstage[tevstage].colorTevRegOut);
-		DEBUG_print(txtbuffer,19+2*tevstage);
-		sprintf(txtbuffer," Kcol %d, Kalp %d;  inAlpha %d, %d, %d, %d; AlphaOp %d, AlphaOut %d", TEVcombiner->TEVstage[tevstage].tevKColSel, TEVcombiner->TEVstage[tevstage].tevKAlphaSel, TEVcombiner->TEVstage[tevstage].alphaA, TEVcombiner->TEVstage[tevstage].alphaB, TEVcombiner->TEVstage[tevstage].alphaC, TEVcombiner->TEVstage[tevstage].alphaD, TEVcombiner->TEVstage[tevstage].alphaTevop, TEVcombiner->TEVstage[tevstage].alphaTevRegOut);
-		DEBUG_print(txtbuffer,20+2*tevstage);
-	}
 #endif
 
 	return TEVcombiner;
@@ -790,20 +881,77 @@ void EndTextureUpdate_TEV_combine()	//Never called - Set_texture_env_combine() i
 	}*/
 }
 
+// The N64's NOISE input: random intensities, sampled per pixel
+#define TEV_NOISE_SIZE 64
+static GXTexObj TEVnoiseTex;
+static u8 *TEVnoiseData = NULL;
+static u32 TEVnoiseSeed = 0x2545F491;
+
+static u32 TEV_random()
+{
+	// xorshift32
+	TEVnoiseSeed ^= TEVnoiseSeed << 13;
+	TEVnoiseSeed ^= TEVnoiseSeed >> 17;
+	TEVnoiseSeed ^= TEVnoiseSeed << 5;
+	return TEVnoiseSeed;
+}
+
+static void TEV_initNoise()
+{
+	if (TEVnoiseData) return;
+	TEVnoiseData = (u8*)memalign( 32, TEV_NOISE_SIZE * TEV_NOISE_SIZE );
+	if (!TEVnoiseData) return;
+	for (int i = 0; i < TEV_NOISE_SIZE * TEV_NOISE_SIZE; i++)
+		TEVnoiseData[i] = (u8)(TEV_random() >> 24);
+	DCFlushRange( TEVnoiseData, TEV_NOISE_SIZE * TEV_NOISE_SIZE );
+	GX_InitTexObj( &TEVnoiseTex, TEVnoiseData, TEV_NOISE_SIZE, TEV_NOISE_SIZE, GX_TF_I8, GX_REPEAT, GX_REPEAT, GX_FALSE );
+	GX_InitTexObjLOD( &TEVnoiseTex, GX_NEAR, GX_NEAR, 0.0f, 0.0f, 0.0f, GX_DISABLE, GX_DISABLE, GX_ANISO_1 );
+}
+
+// NOISE samples TEXMAP3 through TEXCOORD3, generated from the position at
+//   about a texel per pixel, at a random offset each time
+static void TEV_loadNoise()
+{
+	Mtx m;
+	if (!TEVnoiseData) return;
+	GX_LoadTexObj( &TEVnoiseTex, GX_TEXMAP3 );
+	guMtxIdentity( m );
+	m[0][0] = 320.0f / TEV_NOISE_SIZE;
+	m[1][1] = 240.0f / TEV_NOISE_SIZE;
+	m[0][3] = (f32)(TEV_random() & 0xFFFF) / 65536.0f;
+	m[1][3] = (f32)(TEV_random() & 0xFFFF) / 65536.0f;
+	GX_LoadTexMtxImm( m, GX_TEXMTX1, GX_MTX2x4 );
+	GX_SetTexCoordGen( GX_TEXCOORD3, GX_TG_MTX2x4, GX_TG_POS, GX_TEXMTX1 );
+}
+
+// Whether the bound combiner has the Z texture stage (-1: none bound)
+static int TEVztexStage = -1;
+
 void Set_TEV_combine( TEVCombiner *TEVcombiner )	//Called from OGL_UpdateStates() after loading new textures.
 {													//Also called from OGL_UpdateStates() when combiner changed.  2x necessary???
 	combiner.usesT0 = TEVcombiner->usesT0;
 	combiner.usesT1 = TEVcombiner->usesT1;
-	combiner.usesNoise = FALSE;
+	combiner.usesNoise = TEVcombiner->usesNoise;
 
 	combiner.vertex.color = SHADE;
 	combiner.vertex.secondaryColor = SHADE;
 	combiner.vertex.alpha = SHADE_ALPHA;
 
+	// A last stage for the Z texture only when it's on (primitive depth): it
+	//   samples TEXMAP2 through TEXCOORD2, so that must be generated
+	bool ztex = (gDP.otherMode.depthSource == G_ZS_PRIM);
+	u32 numTexGens = TEVcombiner->numTexGens;
+	if (ztex) numTexGens = 3;
+	if (TEVcombiner->usesNoise)
+	{
+		numTexGens = 4;
+		TEV_loadNoise();
+	}
+
 	//Set TEV environment variables
 	GX_SetNumChans(TEVcombiner->numColChans);
-	GX_SetNumTexGens(TEVcombiner->numTexGens + 1);		//Add an extra TEV stage/texgen for Ztex.
-	GX_SetNumTevStages(TEVcombiner->numTevStages + 1);	//TODO: Rearrange code to make this smarter.
+	GX_SetNumTexGens(numTexGens);
+	GX_SetNumTevStages(TEVcombiner->numTevStages + (ztex ? 1 : 0));
 
 #ifdef DBGCOMBINE
 #ifdef GLN64_SDLOG
@@ -835,9 +983,27 @@ void Set_TEV_combine( TEVCombiner *TEVcombiner )	//Called from OGL_UpdateStates(
 #endif // GLN64_SDLOG
 #endif // DBGCOMBINE
 	}
-	//Configure final stage for Ztexture
-	GX_SetTevOp ((u8) TEVcombiner->numTevStages, GX_PASSCLR);
-	GX_SetTevOrder ((u8) TEVcombiner->numTevStages, GX_TEXMAP2, GX_TEXMAP2, GX_COLORNULL);
+	if (ztex)
+	{
+		//Configure final stage for Ztexture
+		GX_SetTevOp ((u8) TEVcombiner->numTevStages, GX_PASSCLR);
+		GX_SetTevOrder ((u8) TEVcombiner->numTevStages, GX_TEXCOORD2, GX_TEXMAP2, GX_COLORNULL);
+	}
+	TEVztexStage = ztex;
+}
+
+// The depth source changed: add or remove the Z texture stage
+void Update_TEV_combine_Ztex()
+{
+	int ztex = (gDP.otherMode.depthSource == G_ZS_PRIM);
+	if (combiner.current && (TEVztexStage != -1) && (ztex != TEVztexStage))
+		Set_TEV_combine( (TEVCombiner*)combiner.current->compiled );
+}
+
+// GX state was changed outside the combiner (menu, OSD): bind it again
+void Reset_TEV_combine()
+{
+	TEVztexStage = -1;
 }
 
 // ****************************

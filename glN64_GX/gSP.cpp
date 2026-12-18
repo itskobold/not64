@@ -123,9 +123,10 @@ void gSPCombineMatrices()
 	if (OGL.numTriangles)
 		OGL_DrawTriangles();
 
-	guMtx44Inverse( gSP.matrix.combined, OGL.GXprojTemp );
-
-	if (OGL.GXprojTemp[2][3] != 0.0f)
+	// A singular matrix has no inverse (guMtx44Inverse returns 0 and leaves
+	//   GXprojTemp stale): project without w then
+	if (guMtx44Inverse( gSP.matrix.combined, OGL.GXprojTemp ) &&
+	    (OGL.GXprojTemp[2][3] != 0.0f))
 	{
 		OGL.GXcombW[2][3] = GXprojZScale / OGL.GXprojTemp[2][3];
 		OGL.GXcombW[2][2] = -GXprojZOffset + (OGL.GXcombW[2][3] * OGL.GXprojTemp[3][3]);
@@ -322,6 +323,9 @@ void gSPDMAMatrix( u32 matrix, u8 index, u8 multiply )
 		return;
 	}
 
+	if (index >= 32)	// gSP.matrix.modelView[32]
+		return;
+
 	RSP_LoadMatrix( mtx, address );
 
 	gSP.matrix.modelViewi = index;
@@ -429,9 +433,10 @@ void gSPForceMatrix( u32 mptr )
 	if (OGL.numTriangles)
 		OGL_DrawTriangles();
 
-	guMtx44Inverse( gSP.matrix.combined, OGL.GXprojTemp );
-
-	if (OGL.GXprojTemp[2][3] != 0.0f)
+	// A singular matrix has no inverse (guMtx44Inverse returns 0 and leaves
+	//   GXprojTemp stale): project without w then
+	if (guMtx44Inverse( gSP.matrix.combined, OGL.GXprojTemp ) &&
+	    (OGL.GXprojTemp[2][3] != 0.0f))
 	{
 		OGL.GXcombW[2][3] = GXprojZScale / OGL.GXprojTemp[2][3];
 		OGL.GXcombW[2][2] = -GXprojZOffset + (OGL.GXcombW[2][3] * OGL.GXprojTemp[3][3]);
@@ -469,7 +474,7 @@ void gSPLight( u32 l, s32 n )
 
 	Light *light = (Light*)&RDRAM[address];
 
-	if (n < 8)
+	if ((n >= 0) && (n < 8))	// n is 1-based: LIGHT_0 would be -1
 	{
 		gSP.lights[n].r = GXcastu8f32( light->r );
 		gSP.lights[n].g = GXcastu8f32( light->g );
@@ -598,7 +603,10 @@ void gSPNIVertex( u32 v, u32 n, u32 v0 )
 			gSP.vertices[i].s = _FIXED2FLOAT( vertex->s, 5 );
 			gSP.vertices[i].t = _FIXED2FLOAT( vertex->t, 5 );
 
-			u8 *color = &RDRAM[gSP.vertexColorBase + (i << 1)];
+			// The color table is read past its base: keep it in RDRAM
+			u32 colorAddr = gSP.vertexColorBase + (i << 1);
+			if (colorAddr > RDRAMSize - 4) colorAddr = RDRAMSize - 4;
+			u8 *color = &RDRAM[colorAddr];
 
 			if (gSP.geometryMode & G_LIGHTING)
 			{
@@ -656,7 +664,10 @@ void gSPCIVertex( u32 v, u32 n, u32 v0 )
 			gSP.vertices[i].s = _FIXED2FLOAT( vertex->s, 5 );
 			gSP.vertices[i].t = _FIXED2FLOAT( vertex->t, 5 );
 
-			u8 *color = &RDRAM[gSP.vertexColorBase + (vertex->ci & 0xff)];
+			// The color table is read past its base: keep it in RDRAM
+			u32 colorAddr = gSP.vertexColorBase + (vertex->ci & 0xff);
+			if (colorAddr > RDRAMSize - 4) colorAddr = RDRAMSize - 4;
+			u8 *color = &RDRAM[colorAddr];
 
 #ifndef _BIG_ENDIAN
 			if (gSP.geometryMode & G_LIGHTING)
@@ -975,7 +986,7 @@ void gSPInterpolateVertex( SPVertex *dest, f32 percent, SPVertex *first, SPVerte
 
 void gSPTriangle( s32 v0, s32 v1, s32 v2 )
 {
-	if ((v0 < 80) && (v1 < 80) && (v2 < 80))
+	if ((v0 >= 0) && (v1 >= 0) && (v2 >= 0) && (v0 < 80) && (v1 < 80) && (v2 < 80))
 		OGL_AddTriangle( gSP.vertices, v0, v1, v2 );
 #ifdef DEBUG
 	else
@@ -1147,7 +1158,7 @@ void gSPPopMatrix( u32 param )
 
 void gSPSegment( s32 seg, s32 base )
 {
-	if (seg > 0xF)
+	if ((seg < 0) || (seg > 0xF))
 	{
 #ifdef DEBUG
 		DebugMsg( DEBUG_HIGH | DEBUG_ERROR, "// Attempting to load address into invalid segment\n",
@@ -1238,9 +1249,10 @@ void gSPInsertMatrix( u32 where, u32 num )
 	if (OGL.numTriangles)
 		OGL_DrawTriangles();
 
-	guMtx44Inverse( gSP.matrix.combined, OGL.GXprojTemp );
-
-	if (OGL.GXprojTemp[2][3] != 0.0f)
+	// A singular matrix has no inverse (guMtx44Inverse returns 0 and leaves
+	//   GXprojTemp stale): project without w then
+	if (guMtx44Inverse( gSP.matrix.combined, OGL.GXprojTemp ) &&
+	    (OGL.GXprojTemp[2][3] != 0.0f))
 	{
 		OGL.GXcombW[2][3] = GXprojZScale / OGL.GXprojTemp[2][3];
 		OGL.GXcombW[2][2] = -GXprojZOffset + (OGL.GXcombW[2][3] * OGL.GXprojTemp[3][3]);
@@ -1302,7 +1314,8 @@ void gSPModifyVertex( u32 vtx, u32 where, u32 val )
 
 void gSPNumLights( s32 n )
 {
-	if (n <= 8)
+	// The ambient light is lights[numLights]: at most 7 others in lights[8]
+	if ((n >= 0) && (n < 8))
 		gSP.numLights = n;
 #ifdef DEBUG
 	else
@@ -1477,6 +1490,8 @@ void gSPClearGeometryMode( u32 mode )
 
 void gSPLine3D( s32 v0, s32 v1, s32 flag )
 {
+	if ((v0 < 0) || (v1 < 0) || (v0 >= 80) || (v1 >= 80))
+		return;
 	OGL_DrawLine( gSP.vertices, v0, v1, 1.5f );
 
 #ifdef DEBUG
@@ -1486,6 +1501,8 @@ void gSPLine3D( s32 v0, s32 v1, s32 flag )
 
 void gSPLineW3D( s32 v0, s32 v1, s32 wd, s32 flag )
 {
+	if ((v0 < 0) || (v1 < 0) || (v0 >= 80) || (v1 >= 80))
+		return;
 	OGL_DrawLine( gSP.vertices, v0, v1, 1.5f + wd * 0.5f );
 #ifdef DEBUG
 	DebugMsg( DEBUG_HIGH | DEBUG_UNHANDLED, "gSPLineW3D( %i, %i, %i, %i );\n", v0, v1, wd, flag );
@@ -1546,7 +1563,6 @@ void gSPBgRect1Cyc( u32 bg )
 		gDPTextureRectangle( frameX0, frameY1, frameX1 - 1, frameY2 - 1, 0, frameS0, 0, scaleW, scaleH );
 	}
 
-	gDPTextureRectangle( 0, 0, 319, 239, 0, 0, 0, scaleW, scaleH );
 /*	u32 line = (u32)(frameS1 - frameS0 + 1) << objScaleBg->imageSiz >> 4;
 	u16 loadHeight;
 	if (objScaleBg->imageFmt == G_IM_FMT_CI)

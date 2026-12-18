@@ -69,6 +69,12 @@ typedef struct {
 	                               //   its length is end_addr - start_addr
 	PowerPC_func_node* funcs;      // BST of functions in this block
 	unsigned long   adler32;       // Used for TLB
+	// For a TLB-mapped block: the physical (KSEG0) page its code came from
+	uint            phys_page;
+	// For an RDRAM (KSEG0) block: TLB-mapped virtual pages (+1, 0 for none)
+	//   whose code was compiled from this physical page
+#define PPC_BLOCK_ALIASES 4
+	uint            aliases[PPC_BLOCK_ALIASES];
 } PowerPC_block;
 
 #define MAX_JUMPS        4096
@@ -110,6 +116,19 @@ PowerPC_func* recompile_block(PowerPC_block* ppc_block, unsigned int addr);
 void init_block  (PowerPC_block* ppc_block);
 void deinit_block(PowerPC_block* ppc_block);
 void invalidate_block(PowerPC_block* ppc_block);
+
+// Whether addr is translated through the TLB (outside KSEG0/KSEG1)
+#define IS_TLB_ADDR(addr) ((addr) < 0x80000000 || (addr) >= 0xC0000000)
+
+// Free all the recompiled code in the block of the given page that overlaps
+//   [start, end): safe while recompiled code is running
+void free_funcs_in_range(PowerPC_block* block, unsigned int start, unsigned int end);
+// The TLB mapping of a virtual page is about to change: remove every direct
+//   link into its code so that it is entered through the dynarec
+void dyna_tlb_page_changed(unsigned int vpage);
+// Code in the physical (KSEG0) page range [start, end) changed: free any
+//   code compiled from it through a TLB-mapped alias
+void invalidate_phys_aliases(unsigned int start, unsigned int end);
 
 #ifdef HW_RVL
 #include "../../gc_memory/MEM2.h"
