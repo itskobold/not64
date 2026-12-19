@@ -47,8 +47,14 @@ static char availableRegsDefault[32] = {
 	1,1,1,1,1,1,1,1, /* Volatile argument registers */
 	1,1, /* Volatile registers */
 	0, /* r13 is small data area: leave alone! */
-	/* Non-volatile registers: using might be too costly */
-	0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+	/* Non-volatile registers: dynarec() saves them once around all the
+	   recompiled code it runs (dyna_run's asm clobbers them), and C calls
+	   preserve them */
+	1,1,1,1,1,1,1,1,1,1,1,1,1,1, /* r14-r27 */
+	0, /* r28: DYNAREG_TEMP */
+	0, /* r29: DYNAREG_RDRAM */
+	0, /* r30: DYNAREG_FUNC */
+	0  /* r31: DYNAREG_ZERO */
 	};
 static char availableRegs[32];
 
@@ -370,8 +376,8 @@ static char availableFPRsDefault[32] = {
 	0, /* Volatile: used as a temp */
 	1,1,1,1,1,1,1,1, /* Volatile argument registers */
 	1,1,1,1,1, /* Volatile registers */
-	/* Non-volatile registers: using might be too costly */
-	0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+	/* Non-volatile registers (see availableRegsDefault) */
+	1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1
 	};
 static char availableFPRs[32];
 
@@ -505,6 +511,90 @@ void flushFPR(int fpr){
 	fprMap[fpr].map = -1;
 }
 
+
+void saveRegCacheSpill(RegCacheSpill* spill){
+	int i;
+	spill->ngpr = spill->nfpr = 0;
+	for(i=1; i<34; ++i)
+		if(regMap[i].map.lo >= 0 && regMap[i].dirty){
+			spill->gpr[spill->ngpr].gpr = i;
+			spill->gpr[spill->ngpr].hi = regMap[i].map.hi;
+			spill->gpr[spill->ngpr].lo = regMap[i].map.lo;
+			spill->gpr[spill->ngpr].sign = regMap[i].sign;
+			++spill->ngpr;
+		}
+	for(i=0; i<32; ++i)
+		if(fprMap[i].map >= 0 && fprMap[i].dirty){
+			spill->fpr[spill->nfpr].fpr = i;
+			spill->fpr[spill->nfpr].map = fprMap[i].map;
+			spill->fpr[spill->nfpr].dbl = fprMap[i].dbl;
+			++spill->nfpr;
+		}
+}
+
+void genSpillRegCache(const RegCacheSpill* spill){
+	PowerPC_instr ppc;
+	int i;
+	for(i=0; i<spill->ngpr; ++i){
+		int gpr = spill->gpr[i].gpr;
+		GEN_STW(ppc, spill->gpr[i].lo, SDAREL(reg) + gpr*8+4, R13);
+		set_next_dst(ppc);
+		if(spill->gpr[i].hi >= 0){
+			GEN_STW(ppc, spill->gpr[i].hi, SDAREL(reg) + gpr*8, R13);
+			set_next_dst(ppc);
+		} else if(spill->gpr[i].sign){
+			GEN_SRAWI(ppc, R0, spill->gpr[i].lo, 31);
+			set_next_dst(ppc);
+			GEN_STW(ppc, R0, SDAREL(reg) + gpr*8, R13);
+			set_next_dst(ppc);
+		} else {
+			GEN_STW(ppc, DYNAREG_ZERO, SDAREL(reg) + gpr*8, R13);
+			set_next_dst(ppc);
+		}
+	}
+	for(i=0; i<spill->nfpr; ++i){
+		int fpr = spill->fpr[i].fpr;
+		if(spill->fpr[i].dbl){
+			GEN_LWZ(ppc, R0, SDAREL(reg_cop1_double) + fpr*4, R13);
+			set_next_dst(ppc);
+			GEN_STFDX(ppc, spill->fpr[i].map, 0, R0);
+			set_next_dst(ppc);
+		} else {
+			GEN_LWZ(ppc, R0, SDAREL(reg_cop1_simple) + fpr*4, R13);
+			set_next_dst(ppc);
+			GEN_STFSX(ppc, spill->fpr[i].map, 0, R0);
+			set_next_dst(ppc);
+		}
+	}
+}
+
+void genReloadRegCache(void){
+	PowerPC_instr ppc;
+	int i;
+	for(i=1; i<34; ++i){
+		if(regMap[i].map.lo < 0) continue;
+		GEN_LWZ(ppc, regMap[i].map.lo, SDAREL(reg) + i*8+4, R13);
+		set_next_dst(ppc);
+		if(regMap[i].map.hi >= 0){
+			GEN_LWZ(ppc, regMap[i].map.hi, SDAREL(reg) + i*8, R13);
+			set_next_dst(ppc);
+		}
+	}
+	for(i=0; i<32; ++i){
+		if(fprMap[i].map < 0) continue;
+		if(fprMap[i].dbl){
+			GEN_LWZ(ppc, R0, SDAREL(reg_cop1_double) + i*4, R13);
+			set_next_dst(ppc);
+			GEN_LFDX(ppc, fprMap[i].map, 0, R0);
+			set_next_dst(ppc);
+		} else {
+			GEN_LWZ(ppc, R0, SDAREL(reg_cop1_simple) + i*4, R13);
+			set_next_dst(ppc);
+			GEN_LFSX(ppc, fprMap[i].map, 0, R0);
+			set_next_dst(ppc);
+		}
+	}
+}
 
 // Unmapping registers
 void flushRegisters(void){

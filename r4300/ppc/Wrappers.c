@@ -32,6 +32,9 @@
 #include "../Recomp-Cache.h"
 #include "Recompile.h"
 #include "Wrappers.h"
+#ifdef DOLPHIN_LOG
+#include "../../main/dolphin_log.h"
+#endif
 
 extern int stop;
 extern unsigned long instructionCount;
@@ -45,53 +48,25 @@ int noCheckInterrupt __attribute__((section(".sbss"))) = 0;
 static PowerPC_instr* link_branch = NULL;
 static PowerPC_func* last_func;
 
-/* Recompiled code stack frame:
- *  $sp+12  |
- *  $sp+8   | old cr
- *  $sp+4   | old lr
+/* Recompiled code stack frame (dyna_enter, dyna_tramp.s):
+ *  $sp+12  | the return address to dyna_enter (DYNAOFF_LR)
+ *  $sp+4   | lr save of C functions it calls
  *  $sp	    | old sp
  */
 
+// dyna_tramp.s
+unsigned int dyna_enter(PowerPC_func* func, PowerPC_instr* code, void* rdram,
+                        PowerPC_instr** link_branch, PowerPC_func** last_func);
+
 inline unsigned int dyna_run(PowerPC_func* func, PowerPC_instr* code){
-	PowerPC_instr* return_addr;
-
-	register void* r3  __asm__("r3");
-	register void* r29 __asm__("r29") = rdram;
-	register void* r30 __asm__("r30") = func;
-	register void* r31 __asm__("r31") = NULL;
-
 	end_section(TRAMP_SECTION);
 
 	// Funcs freed until this returns may be executing: defer their release
 	RecompCache_InJIT = 1;
-
-	// r30 is read (the func to run) and written (the func last run):
-	//   a single read-write operand, so the compiler can't split it
-	__asm__ volatile(
-		"mtctr  %4        \n"
-		"bl     1f        \n"
-		"mflr   %3        \n"
-		"lwz    %2, 12(1) \n"
-		"addi   1, 1, 8   \n"
-		"b      2f        \n"
-		"1:               \n"
-		"stwu   1, -8(1)  \n"
-		"mflr   0         \n"
-		"stw    0, 12(1)  \n"
-		"bctr             \n"
-		"2:               \n"
-		: "=r" (r3), "+r" (r30), "=&r" (return_addr), "=&r" (link_branch)
-		: "r" (code), "r" (r29), "r" (r31)
-		: "r0", "r28", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
-		  "fr0", "fr1", "fr2", "fr3", "fr4", "fr5", "fr6", "fr7", "fr8", "fr9", "fr10", "fr11", "fr12", "fr13",
-		  "lr", "ctr", "cr0", "cr1", "cr2", "cr3", "cr4", "cr5", "cr6", "cr7", "ca", "memory");
-
+	unsigned int address = dyna_enter(func, code, rdram, &link_branch, &last_func);
 	RecompCache_InJIT = 0;
 
-	last_func = r30;
-	link_branch = link_branch == return_addr ? NULL : link_branch - 1;
-
-	return r3;
+	return address;
 }
 
 void dynarec(unsigned int address){
@@ -197,6 +172,9 @@ void dynarec(unsigned int address){
 		noCheckInterrupt = 0;
 	}
 	interp_addr = address;
+#ifdef DOLPHIN_LOG
+	dlog("dynarec stopped at %08x", (unsigned int)address);
+#endif
 }
 
 unsigned int decodeNInterpret(MIPS_instr mips, unsigned int pc,

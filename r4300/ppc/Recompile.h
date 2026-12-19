@@ -55,7 +55,17 @@ typedef struct func {
 	PowerPC_func_link_node* links_in;
 	PowerPC_func_node*      links_out;
 	PowerPC_instr** code_addr;
+	// Set (nonzero) by the recompiled code whenever it jumps out of this
+	//   func: its second chance when the code cache evicts by LRU
+	unsigned int   referenced;
+	// Its node in the code cache's heap (Recomp-Cache-Heap.c)
+	void*          cache_node;
 } PowerPC_func;
+
+// A jump out of a func that can be linked (genJumpTo) ends with a blrl that
+//   is patched into a branch to the destination, and begins with two nops,
+//   this far before the blrl, patched to load the destination func into r30
+#define JUMPTO_LINK_BACK 7
 
 PowerPC_func* find_func(PowerPC_func_node** root, unsigned int addr);
 void insert_func(PowerPC_func_node** root, PowerPC_func* func);

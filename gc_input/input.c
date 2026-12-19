@@ -31,6 +31,9 @@
 #include "PakIO.h"
 #include "controller.h"
 #include "../main/wii64config.h"
+#ifdef DOLPHIN_LOG
+#include "../main/dolphin_log.h"
+#endif
 
 #ifdef USE_GUI
 
@@ -518,8 +521,12 @@ void check_menu_buttons(void){
 	if(stop) return;
 	for(i=0; i<4; ++i){
 		BUTTONS keys;
-		if(player_usable(i) && read_player(i, &keys))
+		if(player_usable(i) && read_player(i, &keys)){
 			stop = 1;
+#ifdef DOLPHIN_LOG
+			dlog("menu buttons pressed on controller %d: stopping", i);
+#endif
+		}
 	}
 }
 
