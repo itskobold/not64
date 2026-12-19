@@ -48,6 +48,11 @@ extern u32 uc_crc, uc_dcrc;
 extern char uc_str[256];
 #endif
 
+#ifdef __GX__
+#define gSPFlushTriangles() \
+	if ((OGL.numTriangles > 0) && !RSP_ContinuesTriangles( RSP.nextCmd )) \
+		OGL_DrawTriangles()
+#else
 #define gSPFlushTriangles() \
 	if ((OGL.numTriangles > 0) && \
 		(RSP.nextCmd != G_TRI1) && \
@@ -56,6 +61,7 @@ extern char uc_str[256];
 		(RSP.nextCmd != G_QUAD) && \
 		(RSP.nextCmd != G_DMA_TRI)) \
 		OGL_DrawTriangles()
+#endif
 
 gSPInfo gSP;
 
@@ -112,6 +118,70 @@ void gSPLoadUcodeEx( u32 uc_start, u32 uc_dstart, u16 uc_dsize )
 #endif
 }
 
+#ifdef __GX__
+// The GX projection (GXcombW) for the vertices transformed by combined: it
+//   takes the depth from w, through elements [2][3] and [3][3] of the inverse
+//   of combined. A singular matrix has no inverse: project without w then.
+//   Triangles queued are only drawn first if the projection changes.
+static void gSPUpdateCombW( f32 combined[4][4], f32 (*modelView)[4] )
+{
+	static f32 projection[4][4], projInv23, projInv33;
+	static bool projValid = false, projInvertible = false;
+	bool use;
+	f32 inv23, inv33;
+
+	// combined = modelView * projection. With an affine, invertible
+	//   modelView (column 3 is (0, 0, 0, 1)), column 3 of the inverse is the
+	//   projection's: it is only computed when the projection changes
+	if (modelView &&
+	    modelView[0][3] == 0.0f && modelView[1][3] == 0.0f &&
+	    modelView[2][3] == 0.0f && modelView[3][3] == 1.0f &&
+	    (modelView[0][0] * (modelView[1][1] * modelView[2][2] - modelView[1][2] * modelView[2][1]) -
+	     modelView[0][1] * (modelView[1][0] * modelView[2][2] - modelView[1][2] * modelView[2][0]) +
+	     modelView[0][2] * (modelView[1][0] * modelView[2][1] - modelView[1][1] * modelView[2][0])) != 0.0f)
+	{
+		if (!projValid || memcmp( projection, gSP.matrix.projection, sizeof(projection) ))
+		{
+			memcpy( projection, gSP.matrix.projection, sizeof(projection) );
+			projInvertible = guMtx44Inverse( projection, OGL.GXprojTemp ) != 0;
+			projInv23 = OGL.GXprojTemp[2][3];
+			projInv33 = OGL.GXprojTemp[3][3];
+			projValid = true;
+		}
+		use = projInvertible;
+		inv23 = projInv23;
+		inv33 = projInv33;
+	}
+	else
+	{
+		use = guMtx44Inverse( combined, OGL.GXprojTemp ) != 0;
+		inv23 = OGL.GXprojTemp[2][3];
+		inv33 = OGL.GXprojTemp[3][3];
+	}
+	use = use && (inv23 != 0.0f);
+
+	f32 c23 = 0.0f, c22 = 0.0f;
+	if (use)
+	{
+		c23 = GXprojZScale / inv23;
+		c22 = -GXprojZOffset + (c23 * inv33);
+	}
+	if (use != OGL.GXuseCombW ||
+	    (use && (c23 != OGL.GXcombW[2][3] || c22 != OGL.GXcombW[2][2])))
+	{
+		if (OGL.numTriangles)
+			OGL_DrawTriangles();
+		if (use)
+		{
+			OGL.GXcombW[2][3] = c23;
+			OGL.GXcombW[2][2] = c22;
+		}
+		OGL.GXuseCombW = use;
+		OGL.GXupdateMtx = true;
+	}
+}
+#endif //__GX__
+
 void gSPCombineMatrices()
 {
 	CopyMatrix( gSP.matrix.combined, gSP.matrix.projection );
@@ -120,24 +190,7 @@ void gSPCombineMatrices()
 	gSP.changed &= ~CHANGED_MATRIX;
 
 #ifdef __GX__
-	if (OGL.numTriangles)
-		OGL_DrawTriangles();
-
-	// A singular matrix has no inverse (guMtx44Inverse returns 0 and leaves
-	//   GXprojTemp stale): project without w then
-	if (guMtx44Inverse( gSP.matrix.combined, OGL.GXprojTemp ) &&
-	    (OGL.GXprojTemp[2][3] != 0.0f))
-	{
-		OGL.GXcombW[2][3] = GXprojZScale / OGL.GXprojTemp[2][3];
-		OGL.GXcombW[2][2] = -GXprojZOffset + (OGL.GXcombW[2][3] * OGL.GXprojTemp[3][3]);
-		OGL.GXuseCombW = true;
-		OGL.GXupdateMtx = true;
-	}
-	else
-	{
-		OGL.GXuseCombW = false;
-		OGL.GXupdateMtx = true;
-	}
+	gSPUpdateCombW( gSP.matrix.combined, gSP.matrix.modelView[gSP.matrix.modelViewi] );
 #endif //__GX__
 }
 
@@ -447,24 +500,8 @@ void gSPForceMatrix( u32 mptr )
 	DEBUG_print(txtbuffer,7);
 #endif
 
-	if (OGL.numTriangles)
-		OGL_DrawTriangles();
-
-	// A singular matrix has no inverse (guMtx44Inverse returns 0 and leaves
-	//   GXprojTemp stale): project without w then
-	if (guMtx44Inverse( gSP.matrix.combined, OGL.GXprojTemp ) &&
-	    (OGL.GXprojTemp[2][3] != 0.0f))
-	{
-		OGL.GXcombW[2][3] = GXprojZScale / OGL.GXprojTemp[2][3];
-		OGL.GXcombW[2][2] = -GXprojZOffset + (OGL.GXcombW[2][3] * OGL.GXprojTemp[3][3]);
-		OGL.GXuseCombW = true;
-		OGL.GXupdateMtx = true;
-	}
-	else
-	{
-		OGL.GXuseCombW = false;
-		OGL.GXupdateMtx = true;
-	}
+	// The combined matrix was set directly: invert it
+	gSPUpdateCombW( gSP.matrix.combined, NULL );
 #endif //__GX__
 
 	gSP.changed &= ~CHANGED_MATRIX;
@@ -1263,24 +1300,8 @@ void gSPInsertMatrix( u32 where, u32 num )
 	DEBUG_print(txtbuffer,6);
 #endif
 
-	if (OGL.numTriangles)
-		OGL_DrawTriangles();
-
-	// A singular matrix has no inverse (guMtx44Inverse returns 0 and leaves
-	//   GXprojTemp stale): project without w then
-	if (guMtx44Inverse( gSP.matrix.combined, OGL.GXprojTemp ) &&
-	    (OGL.GXprojTemp[2][3] != 0.0f))
-	{
-		OGL.GXcombW[2][3] = GXprojZScale / OGL.GXprojTemp[2][3];
-		OGL.GXcombW[2][2] = -GXprojZOffset + (OGL.GXcombW[2][3] * OGL.GXprojTemp[3][3]);
-		OGL.GXuseCombW = true;
-		OGL.GXupdateMtx = true;
-	}
-	else
-	{
-		OGL.GXuseCombW = false;
-		OGL.GXupdateMtx = true;
-	}
+	// The combined matrix was set directly: invert it
+	gSPUpdateCombW( gSP.matrix.combined, NULL );
 #endif //__GX__
 
 #ifdef DEBUG
