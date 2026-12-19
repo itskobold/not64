@@ -153,6 +153,14 @@ int has_next_src(void){ return (src_last-src) > 0; }
  int is_j_dst(int i){ return isJmpDst[i + ((get_src_pc()&0xfff)>>2)]; }
 // Returns the MIPS PC
 unsigned int get_src_pc(void){ return addr_first + ((src-1-src_first)<<2); }
+// The instruction rel instructions from the current one (0), if it is in the
+//   function being compiled
+int get_src_rel(int rel, MIPS_instr* mips){
+	int i = (src-1-src_first) + rel;
+	if(i < 0 || i >= src_last-src_first) return 0;
+	*mips = src_first[i];
+	return 1;
+}
 void set_next_dst(PowerPC_instr ppc){
 	if(dst >= dst_limit){ code_overflow = 1; return; }
 	*(dst++) = ppc; ++code_length;

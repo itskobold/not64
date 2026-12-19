@@ -28,6 +28,9 @@
 
 #include <string.h>
 #include "MIPS-to-PPC.h"
+#ifdef DOLPHIN_LOG
+#include "../../main/dolphin_log.h"
+#endif
 #include "Register-Cache.h"
 #include "Interpreter.h"
 #include "Wrappers.h"
@@ -175,6 +178,121 @@ static void genCmpi64(int cr, int _ra, short immed){
 	}
 }
 
+#ifdef USE_EXPANSION
+#define IDLE_RDRAM_MASK 0xDF800000 // KSEG0 or KSEG1, below 8 MB
+#else
+#define IDLE_RDRAM_MASK 0xDFC00000 // 4 MB
+#endif
+#define IDLE_MAX_BODY   8
+#define IDLE_MAX_CHECKS 4
+/* Whether the backward branch being compiled (to offset instructions from
+   it) closes a loop that only waits: polls memory until an interrupt changes
+   it. Once such a loop has gone round, each further time round computes the
+   same values and takes the branch again until the next interrupt (memory
+   only changes then: DMA and RSP tasks run when they start), so the branch
+   can skip Count to that interrupt instead of spinning.
+   The body (and the delay slot) may hold only loads and pure ALU operations,
+   and read no register the loop writes before writing it. The loads must
+   read RDRAM (other memory may change with Count): an address known now is
+   checked here; one from a register the loop doesn't write is checked at run
+   time, and its base register and offset are returned in bases and imms.
+   Returns how many of those there are, or -1 if this isn't an idle loop. */
+static int idle_loop_checks(int offset, int bases[IDLE_MAX_CHECKS],
+                            short imms[IDLE_MAX_CHECKS]){
+	MIPS_instr body[IDLE_MAX_BODY+2];
+	int n = 0, i, nchecks = 0;
+	if(offset >= 0 || offset < -IDLE_MAX_BODY-1) return -1;
+	// The body, then the branch, then its delay slot (branch() is called
+	//   with the delay slot already taken: it is the current instruction,
+	//   and offset is from it)
+	for(i=offset; i<=0; ++i)
+		if(!get_src_rel(i, &body[n++])) return -1;
+
+	unsigned int written = 0;   // Registers the loop writes
+	for(i=0; i<n; ++i){
+		MIPS_instr mips = body[i];
+		int op = MIPS_GET_OPCODE(mips);
+		if(i == n-2) continue; // The branch writes nothing
+		if(op == MIPS_OPCODE_R){
+			switch(MIPS_GET_FUNC(mips)){
+			case 0: case 2: case 3:            // SLL, SRL, SRA
+			case 33: case 35: case 36: case 37: // ADDU, SUBU, AND, OR
+			case 38: case 39: case 42: case 43: // XOR, NOR, SLT, SLTU
+				written |= 1 << MIPS_GET_RD(mips);
+				break;
+			default: return -1;
+			}
+		} else switch(op){
+			case MIPS_OPCODE_ADDIU: case MIPS_OPCODE_SLTI: case MIPS_OPCODE_SLTIU:
+			case MIPS_OPCODE_ANDI: case MIPS_OPCODE_ORI: case MIPS_OPCODE_XORI:
+			case MIPS_OPCODE_LUI:
+			case MIPS_OPCODE_LB: case MIPS_OPCODE_LBU: case MIPS_OPCODE_LH:
+			case MIPS_OPCODE_LHU: case MIPS_OPCODE_LW: case MIPS_OPCODE_LWU:
+				written |= 1 << MIPS_GET_RT(mips);
+				break;
+			default: return -1;
+		}
+	}
+	written &= ~1; // r0 stays 0
+
+	// In execution order: every register read is either one the loop
+	//   doesn't write, or was written earlier in this time round
+	unsigned int done = 0, known = 1; // known: holds a constant (in kval)
+	unsigned int kval[32];
+	kval[0] = 0;
+	for(i=0; i<n; ++i){
+		MIPS_instr mips = body[i];
+		int op = MIPS_GET_OPCODE(mips);
+		int rs = MIPS_GET_RS(mips), rt = MIPS_GET_RT(mips), rd = MIPS_GET_RD(mips);
+		unsigned int reads = 0;
+		int dst = -1;
+		if(i == n-2){
+			// The branch: BEQ, BNE read rs and rt; the others rs
+			reads = (1 << rs) | ((op == MIPS_OPCODE_BEQ || op == MIPS_OPCODE_BNE) ? 1 << rt : 0);
+		} else if(op == MIPS_OPCODE_R){
+			int f = MIPS_GET_FUNC(mips);
+			reads = (f <= 3) ? 1 << rt : (1 << rs) | (1 << rt);
+			dst = rd;
+		} else if(op == MIPS_OPCODE_LUI){
+			dst = rt;
+		} else {
+			reads = 1 << rs;
+			dst = rt;
+		}
+		if(reads & written & ~done) return -1;
+
+		if(op >= MIPS_OPCODE_LB && op <= MIPS_OPCODE_LWU && i != n-2){
+			short imm = MIPS_GET_SIMMED(mips);
+			if(known & (1 << rs)){
+				unsigned int addr = kval[rs] + imm;
+				if((addr ^ 0x80000000) & IDLE_RDRAM_MASK) return -1;
+			} else if(written & (1 << rs)){
+				return -1; // An address computed in the loop: no
+			} else {
+				if(nchecks == IDLE_MAX_CHECKS) return -1;
+				bases[nchecks] = rs;
+				imms[nchecks++] = imm;
+			}
+			known &= ~(1 << dst);
+		} else if(dst >= 0){
+			// Track constants from LUI, ORI and ADDIU (for addresses)
+			if(op == MIPS_OPCODE_LUI){
+				kval[dst] = MIPS_GET_UIMMED(mips) << 16;
+				known |= 1 << dst;
+			} else if(op == MIPS_OPCODE_ORI && (known & (1 << rs))){
+				kval[dst] = kval[rs] | MIPS_GET_UIMMED(mips);
+				known |= 1 << dst;
+			} else if(op == MIPS_OPCODE_ADDIU && (known & (1 << rs))){
+				kval[dst] = kval[rs] + MIPS_GET_SIMMED(mips);
+				known |= 1 << dst;
+			} else known &= ~(1 << dst);
+		}
+		if(dst > 0) done |= 1 << dst;
+		known |= 1; kval[0] = 0;
+	}
+	return nchecks;
+}
+
 typedef enum { NONE=0, EQ, NE, LT, GT, LE, GE } condition;
 // Branch a certain offset (possibly conditionally, linking, or likely)
 //   offset: N64 instructions from current N64 instruction to branch
@@ -253,6 +371,48 @@ static int branch(short offset, condition cond, int link, int likely){
 #endif
 
 	genUpdateCount(1); // Sets cr3 to (next_interupt ? Count)
+
+#if !defined(INTERPRET_BRANCH) && !defined(COMPARE_CORE)
+	// A loop that only waits for an interrupt: when it goes round, skip
+	//   Count to that interrupt and return it to the trampoline
+	int idle_bases[IDLE_MAX_CHECKS];
+	short idle_imms[IDLE_MAX_CHECKS];
+	int idle_checks = (!link && !likely && !is_j_out(offset, 0)) ?
+		idle_loop_checks(offset, idle_bases, idle_imms) : -1;
+	if(idle_checks >= 0){
+#ifdef DOLPHIN_LOG
+		dlog("idle loop at %08x (%d run-time checks)", get_src_pc(), idle_checks);
+#endif
+		int lbl_busy = new_label();
+		if(cond != NONE) gen_bc_label(nbo, bi, lbl_busy);
+		// Every polled address it reads through a register is in RDRAM
+		for(int c=0; c<idle_checks; ++c){
+			GEN_LWZ(ppc, R4, SDAREL(reg) + idle_bases[c]*8+4, R13);
+			set_next_dst(ppc);
+			GEN_ADDI(ppc, R4, R4, idle_imms[c]);
+			set_next_dst(ppc);
+			GEN_XORIS(ppc, R4, R4, 0x8000);
+			set_next_dst(ppc);
+			GEN_ANDIS(ppc, R4, R4, IDLE_RDRAM_MASK >> 16);
+			set_next_dst(ppc);
+			gen_bc_label(0x04, 2, lbl_busy); // bne cr0
+		}
+		// Count = next_interupt
+		GEN_LWZ(ppc, R0, SDAREL(next_interupt), R13);
+		set_next_dst(ppc);
+		GEN_STW(ppc, R0, SDAREL(Count), R13);
+		set_next_dst(ppc);
+		// Return the loop's start to the trampoline, which takes the
+		//   interrupt
+		GEN_LIS(ppc, R3, (get_src_pc() + (offset<<2))>>16);
+		set_next_dst(ppc);
+		GEN_ORI(ppc, R3, R3, get_src_pc() + (offset<<2));
+		set_next_dst(ppc);
+		GEN_BLR(ppc, 0);
+		set_next_dst(ppc);
+		set_label(lbl_busy);
+	}
+#endif
 
 #ifndef INTERPRET_BRANCH
 	// If we're jumping out, we need to trampoline using genJumpTo

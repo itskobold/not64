@@ -275,6 +275,11 @@ void RecompCache_FlushPending(void){
 
 static inline void update_lru(PowerPC_func* func){
 	func->lru = nextLRU++;
+	// Its LRU only grew: sift it down, so the heap stays ordered and
+	//   release() can pop without rebuilding it
+	CacheMetaNode* n = func->cache_node;
+	if(n && n->index < heapSize && cacheHeap[n->index] == n)
+		heapDown(n->index);
 
 	if(!nextLRU || nextLRU>0x80000000){
 		// Handle nextLRU overflows
@@ -306,8 +311,7 @@ static void release(int minNeeded){
 	int toFree = minNeeded * 2; // Free 2x what is needed
 	CacheMetaNode* kept[MAX_PINNED];
 	int numKept = 0;
-	// Restore the heap properties to pop the LRU
-	heapify();
+	// The heap is kept ordered (update_lru, heapPush), so the LRU is on top
 	// Release nodes' memory until we've freed enough
 	while(toFree > 0 && heapSize > 0){
 		// Pop the LRU to be freed
