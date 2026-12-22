@@ -69,12 +69,51 @@ static void sample_mix(int16_t* dst, int16_t src, int16_t gain)
     *dst = clamp_s16(*dst + ((src * gain) >> 15));
 }
 
-static void alist_envmix_mix(size_t n, int16_t** dst, const int16_t* gains, int16_t src)
+/* The envelope mixers' mix of one sample: into the dry outputs, and with
+ * aux the wet ones, in that order, at the gains of the two volumes
+ * (gains rounded and clamped to s16) */
+static inline void envmix_sample(
+        int16_t* dl, int16_t* dr, int16_t* wl, int16_t* wr, bool aux,
+        int16_t src, int16_t l_vol, int16_t r_vol, int16_t dry, int16_t wet)
 {
-    size_t i;
+    int16_t g0 = clamp_s16((l_vol * dry + 0x4000) >> 15);
+    int16_t g1 = clamp_s16((r_vol * dry + 0x4000) >> 15);
 
-    for(i = 0; i < n; ++i)
-        sample_mix(dst[i], src, gains[i]);
+    sample_mix(dl, src, g0);
+    sample_mix(dr, src, g1);
+    if (aux) {
+        int16_t g2 = clamp_s16((l_vol * wet + 0x4000) >> 15);
+        int16_t g3 = clamp_s16((r_vol * wet + 0x4000) >> 15);
+        sample_mix(wl, src, g2);
+        sample_mix(wr, src, g3);
+    }
+}
+
+/* Samples k..count-1 of an envelope mix whose volumes no longer move */
+static void envmix_const(
+        const int16_t* in, int16_t* dl, int16_t* dr, int16_t* wl, int16_t* wr, bool aux,
+        size_t k, size_t count, int16_t l_vol, int16_t r_vol, int16_t dry, int16_t wet)
+{
+    int16_t g0 = clamp_s16((l_vol * dry + 0x4000) >> 15);
+    int16_t g1 = clamp_s16((r_vol * dry + 0x4000) >> 15);
+    int16_t g2 = clamp_s16((l_vol * wet + 0x4000) >> 15);
+    int16_t g3 = clamp_s16((r_vol * wet + 0x4000) >> 15);
+
+    if (aux) {
+        for (; k < count; ++k) {
+            int16_t src = in[k^S];
+            sample_mix(dl + (k^S), src, g0);
+            sample_mix(dr + (k^S), src, g1);
+            sample_mix(wl + (k^S), src, g2);
+            sample_mix(wr + (k^S), src, g3);
+        }
+    } else {
+        for (; k < count; ++k) {
+            int16_t src = in[k^S];
+            sample_mix(dl + (k^S), src, g0);
+            sample_mix(dr + (k^S), src, g1);
+        }
+    }
 }
 
 static int16_t ramp_step(struct ramp_t* ramp)
@@ -153,6 +192,17 @@ void alist_set_address(struct hle_t* hle, uint32_t so, uint32_t *segments, size_
 
 void alist_clear(struct hle_t* hle, uint16_t dmem, uint16_t count)
 {
+#if S8 == 0
+    /* Bytes are in order: clear the range in its runs up to the 4 KB wrap */
+    while (count != 0) {
+        uint32_t mem = dmem & 0xfff;
+        uint32_t n = count;
+        if (n > 0x1000 - mem) n = 0x1000 - mem;
+        memset(hle->alist_buffer + mem, 0, n);
+        dmem += n;
+        count -= n;
+    }
+#endif
     while(count != 0) {
         *alist_u8(hle, dmem++) = 0;
         --count;
@@ -212,6 +262,17 @@ void alist_save(struct hle_t* hle, uint16_t dmem, uint32_t address, uint16_t cou
 
 void alist_move(struct hle_t* hle, uint16_t dmemo, uint16_t dmemi, uint16_t count)
 {
+#if S8 == 0
+    /* Bytes are in order, and where neither side wraps and the destination
+     * doesn't start inside the source, a forward byte copy is a memmove */
+    {
+        uint32_t o = dmemo & 0xfff, i = dmemi & 0xfff;
+        if ((o + count <= 0x1000) && (i + count <= 0x1000) && ((o <= i) || (o >= i + count))) {
+            memmove(hle->alist_buffer + o, hle->alist_buffer + i, count);
+            return;
+        }
+    }
+#endif
     while (count != 0) {
         *alist_u8(hle, dmemo++) = *alist_u8(hle, dmemi++);
         --count;
@@ -309,7 +370,6 @@ void alist_envmix_exp(
         const int32_t *rate,
         uint32_t address)
 {
-    size_t n = (aux) ? 4 : 2;
 
     const int16_t* const in = (int16_t*)(hle->alist_buffer + dmemi);
     int16_t* const dl = (int16_t*)(hle->alist_buffer + dmem_dl);
@@ -367,22 +427,11 @@ void alist_envmix_exp(
         }
 
         for (x = 0; x < 8; ++x) {
-            int16_t  gains[4];
-            int16_t* buffers[4];
             int16_t l_vol = ramp_step(&ramps[0]);
             int16_t r_vol = ramp_step(&ramps[1]);
 
-            buffers[0] = dl + (ptr^S);
-            buffers[1] = dr + (ptr^S);
-            buffers[2] = wl + (ptr^S);
-            buffers[3] = wr + (ptr^S);
-
-            gains[0] = clamp_s16((l_vol * dry + 0x4000) >> 15);
-            gains[1] = clamp_s16((r_vol * dry + 0x4000) >> 15);
-            gains[2] = clamp_s16((l_vol * wet + 0x4000) >> 15);
-            gains[3] = clamp_s16((r_vol * wet + 0x4000) >> 15);
-
-            alist_envmix_mix(n, buffers, gains, in[ptr^S]);
+            envmix_sample(dl + (ptr^S), dr + (ptr^S), wl + (ptr^S), wr + (ptr^S), aux,
+                          in[ptr^S], l_vol, r_vol, dry, wet);
             ++ptr;
         }
     }
@@ -414,7 +463,6 @@ void alist_envmix_ge(
         uint32_t address)
 {
     unsigned k;
-    size_t n = (aux) ? 4 : 2;
 
     const int16_t* const in = (int16_t*)(hle->alist_buffer + dmemi);
     int16_t* const dl = (int16_t*)(hle->alist_buffer + dmem_dl);
@@ -448,22 +496,17 @@ void alist_envmix_ge(
 
     count >>= 1;
     for (k = 0; k < count; ++k) {
-        int16_t  gains[4];
-        int16_t* buffers[4];
         int16_t l_vol = ramp_step(&ramps[0]);
         int16_t r_vol = ramp_step(&ramps[1]);
 
-        buffers[0] = dl + (k^S);
-        buffers[1] = dr + (k^S);
-        buffers[2] = wl + (k^S);
-        buffers[3] = wr + (k^S);
+        /* Once neither ramp has a step, ramp_step returns the same volumes */
+        if (ramps[0].step == 0 && ramps[1].step == 0) {
+            envmix_const(in, dl, dr, wl, wr, aux, k, count, l_vol, r_vol, dry, wet);
+            break;
+        }
 
-        gains[0] = clamp_s16((l_vol * dry + 0x4000) >> 15);
-        gains[1] = clamp_s16((r_vol * dry + 0x4000) >> 15);
-        gains[2] = clamp_s16((l_vol * wet + 0x4000) >> 15);
-        gains[3] = clamp_s16((r_vol * wet + 0x4000) >> 15);
-
-        alist_envmix_mix(n, buffers, gains, in[k^S]);
+        envmix_sample(dl + (k^S), dr + (k^S), wl + (k^S), wr + (k^S), aux,
+                      in[k^S], l_vol, r_vol, dry, wet);
     }
 
     *(int16_t *)(save_buffer +  0) = wet;               /* 0-1 */
@@ -523,22 +566,17 @@ void alist_envmix_lin(
 
     count >>= 1;
     for(k = 0; k < count; ++k) {
-        int16_t  gains[4];
-        int16_t* buffers[4];
         int16_t l_vol = ramp_step(&ramps[0]);
         int16_t r_vol = ramp_step(&ramps[1]);
 
-        buffers[0] = dl + (k^S);
-        buffers[1] = dr + (k^S);
-        buffers[2] = wl + (k^S);
-        buffers[3] = wr + (k^S);
+        /* Once neither ramp has a step, ramp_step returns the same volumes */
+        if (ramps[0].step == 0 && ramps[1].step == 0) {
+            envmix_const(in, dl, dr, wl, wr, true, k, count, l_vol, r_vol, dry, wet);
+            break;
+        }
 
-        gains[0] = clamp_s16((l_vol * dry + 0x4000) >> 15);
-        gains[1] = clamp_s16((r_vol * dry + 0x4000) >> 15);
-        gains[2] = clamp_s16((l_vol * wet + 0x4000) >> 15);
-        gains[3] = clamp_s16((r_vol * wet + 0x4000) >> 15);
-
-        alist_envmix_mix(4, buffers, gains, in[k^S]);
+        envmix_sample(dl + (k^S), dr + (k^S), wl + (k^S), wr + (k^S), true,
+                      in[k^S], l_vol, r_vol, dry, wet);
     }
 
     *(int16_t *)(save_buffer +  0) = wet;            /* 0-1 */
