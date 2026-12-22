@@ -1190,6 +1190,31 @@ void OGL_AddTriangle( SPVertex *vertices, int v0, int v1, int v2 )
 	int CntTriProj, CntTriProjW, CntTriOther, CntTriNear, CntTriPolyOffset;
 #endif
 
+#ifdef __GX__
+// Shadows of GX state that changes between primitives: the triangles' vertex
+//   layout (number of texture coordinates, -1: someone else's) and the Z
+//   compare location (-1: unknown)
+static int OGL_GXvtxLayout = -1;
+static int OGL_GXzCompLoc = -1;
+
+static inline void OGL_GXsetZCompLoc(u8 beforeTex)
+{
+	if (OGL_GXzCompLoc != beforeTex)
+	{
+		GX_SetZCompLoc(beforeTex);
+		OGL_GXzCompLoc = beforeTex;
+	}
+}
+
+// Code outside the renderer's primitives changed the vertex descriptor or the
+//   Z compare location
+void OGL_GXinvalidateVtxState()
+{
+	OGL_GXvtxLayout = -1;
+	OGL_GXzCompLoc = -1;
+}
+#endif // __GX__
+
 void OGL_DrawTriangles()
 {
 	if (OGL.usePolygonStipple && (gDP.otherMode.alphaCompare == G_AC_DITHER) && !(gDP.otherMode.alphaCvgSel))
@@ -1226,42 +1251,32 @@ void OGL_DrawTriangles()
 
 	if ((gDP.otherMode.depthSource == G_ZS_PRIM)||OGL.GXuseAlphaCompare)
 	{
-		GX_SetZCompLoc(GX_FALSE);	// Do Z-compare after texturing. (i.e. use Ztex)
+		OGL_GXsetZCompLoc(GX_FALSE);	// Do Z-compare after texturing. (i.e. use Ztex)
 		cache.GXZTexPrimCnt++;
 	}
 	else
 	{
-		GX_SetZCompLoc(GX_TRUE);	// Do Z-compare before texturing.
+		OGL_GXsetZCompLoc(GX_TRUE);	// Do Z-compare before texturing.
 		cache.GXnoZTexPrimCnt++;
 	}
 
-	//set vertex description here
-	GX_ClearVtxDesc();
-	GX_SetVtxDesc(GX_VA_PTNMTXIDX, GX_PNMTX0);
-//	if (combiner.usesT0) GX_SetVtxDesc(GX_VA_TEX0MTXIDX, GX_TEXMTX0);
-//	if (combiner.usesT1) GX_SetVtxDesc(GX_VA_TEX1MTXIDX, GX_TEXMTX0);
-	GX_SetVtxDesc(GX_VA_TEX0MTXIDX, GX_TEXMTX0);
-	GX_SetVtxDesc(GX_VA_TEX1MTXIDX, GX_TEXMTX0);
-	GX_SetVtxDesc(GX_VA_TEX2MTXIDX, GX_TEXMTX0);
-	GX_SetVtxDesc(GX_VA_POS, GX_DIRECT);
-//	if (lighting) GX_SetVtxDesc(GX_VA_NRM, GX_DIRECT);
-	GX_SetVtxDesc(GX_VA_CLR0, GX_DIRECT);
-//	if (combiner.usesT0) GX_SetVtxDesc(GX_VA_TEX0, GX_DIRECT);
-//	if (combiner.usesT1) GX_SetVtxDesc(GX_VA_TEX1, GX_DIRECT);
-	GX_SetVtxDesc(GX_VA_TEX0, GX_DIRECT);
-	GX_SetVtxDesc(GX_VA_TEX1, GX_DIRECT);
-	GX_SetVtxDesc(GX_VA_TEX2, GX_DIRECT);
-
-	//set vertex attribute formats here
-	//TODO: These only need to be set once during init.
-	GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_POS, GX_POS_XYZ, GX_F32, 0);
-//	if (lighting) GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_NRM, GX_NRM_XYZ, GX_F32, 0);
-	GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
-//	if (combiner.usesT0) GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_TEX0, GX_TEX_ST, GX_F32, 0);
-//	if (combiner.usesT1) GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_TEX1, GX_TEX_ST, GX_F32, 0);
-	GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_TEX0, GX_TEX_ST, GX_F32, 0);
-	GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_TEX1, GX_TEX_ST, GX_F32, 0);
-	GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_TEX2, GX_TEX_ST, GX_F32, 0);
+	// Triangles have their own vertex format (GX_VTXFMT2, set up in
+	//   OGL_GXinitDlist) and send only as many texture coordinates as the
+	//   texgens read: TEX0 for T0, TEX1 for T1, TEX2 (0,0) for the Z texture.
+	//   The ones below the highest used are still sent, so texgen n always
+	//   reads attribute n
+	const bool useT0 = combiner.usesT0, useT1 = combiner.usesT1;
+	const int numTex = (gDP.otherMode.depthSource == G_ZS_PRIM) ? 3 : (useT1 ? 2 : (useT0 ? 1 : 0));
+	if (OGL_GXvtxLayout != numTex)
+	{
+		GX_ClearVtxDesc();
+		GX_SetVtxDesc(GX_VA_POS, GX_DIRECT);
+		GX_SetVtxDesc(GX_VA_CLR0, GX_DIRECT);
+		if (numTex > 0) GX_SetVtxDesc(GX_VA_TEX0, GX_DIRECT);
+		if (numTex > 1) GX_SetVtxDesc(GX_VA_TEX1, GX_DIRECT);
+		if (numTex > 2) GX_SetVtxDesc(GX_VA_TEX2, GX_DIRECT);
+		OGL_GXvtxLayout = numTex;
+	}
 
 
 #ifdef SHOW_DEBUG
@@ -1271,9 +1286,10 @@ void OGL_DrawTriangles()
 	if (OGL.GXpolyOffset) CntTriPolyOffset += OGL.numTriangles;
 #endif
 
-	GX_Begin(GX_TRIANGLES, GX_VTXFMT0, OGL.numVertices);
+	const bool combW = OGL.GXuseCombW;
+	GX_Begin(GX_TRIANGLES, GX_VTXFMT2, OGL.numVertices);
 	for (int i = 0; i < OGL.numVertices; i++) {
-		if(OGL.GXuseCombW)
+		if(combW)
 			GX_Position3f32( OGL.vertices[i].x, OGL.vertices[i].y, -OGL.vertices[i].w );
 		else
 		{
@@ -1285,13 +1301,17 @@ void OGL_DrawTriangles()
 		GXcol.b = GXcastf32u8(OGL.vertices[i].color.b);
 		GXcol.a = GXcastf32u8(OGL.vertices[i].color.a);
 		GX_Color4u8(GXcol.r, GXcol.g, GXcol.b, GXcol.a); 
-//		if (combiner.usesT0) GX_TexCoord2f32(OGL.vertices[i].s0,OGL.vertices[i].t0);
-//		if (combiner.usesT1) GX_TexCoord2f32(OGL.vertices[i].s1,OGL.vertices[i].t1);
-		if (combiner.usesT0) GX_TexCoord2f32(OGL.vertices[i].s0,OGL.vertices[i].t0);
-		else GX_TexCoord2f32(0.0f,0.0f);
-		if (combiner.usesT1) GX_TexCoord2f32(OGL.vertices[i].s1,OGL.vertices[i].t1);
-		else GX_TexCoord2f32(0.0f,0.0f);
-		GX_TexCoord2f32(0.0f,0.0f);
+		if (numTex > 0)
+		{
+			if (useT0) GX_TexCoord2f32(OGL.vertices[i].s0,OGL.vertices[i].t0);
+			else GX_TexCoord2f32(0.0f,0.0f);
+			if (numTex > 1)
+			{
+				if (useT1) GX_TexCoord2f32(OGL.vertices[i].s1,OGL.vertices[i].t1);
+				else GX_TexCoord2f32(0.0f,0.0f);
+				if (numTex > 2) GX_TexCoord2f32(0.0f,0.0f);
+			}
+		}
 #ifdef GLN64_SDLOG
 		sprintf(txtbuffer," Vert%d: Pos x = %.2f, y = %.2f, z = %.2f, w = %.2f, RGBA = %d, %d, %d, %d, VertCol RGBA = %.2f, %.2f, %.2f, %.2f\n", i, OGL.vertices[i].x/OGL.vertices[i].w, OGL.vertices[i].y/OGL.vertices[i].w, OGL.vertices[i].z/OGL.vertices[i].w, OGL.vertices[i].w, GXcol.r, GXcol.g, GXcol.b, GXcol.a, OGL.vertices[i].color.r, OGL.vertices[i].color.g, OGL.vertices[i].color.b, OGL.vertices[i].color.a);
 		DEBUG_print(txtbuffer,DBG_SDGECKOPRINT);
@@ -1357,18 +1377,19 @@ void OGL_DrawLine( SPVertex *vertices, int v0, int v1, float width )
 
 	if ((gDP.otherMode.depthSource == G_ZS_PRIM)||OGL.GXuseAlphaCompare)
 	{
-		GX_SetZCompLoc(GX_FALSE);	// Do Z-compare after texturing. (i.e. use Ztex)
+		OGL_GXsetZCompLoc(GX_FALSE);	// Do Z-compare after texturing. (i.e. use Ztex)
 		cache.GXZTexPrimCnt++;
 	}
 	else
 	{
-		GX_SetZCompLoc(GX_TRUE);	// Do Z-compare before texturing.
+		OGL_GXsetZCompLoc(GX_TRUE);	// Do Z-compare before texturing.
 		cache.GXnoZTexPrimCnt++;
 	}
 
 	//set vertex description here
 	// The combiner's texgens read TEX0 and TEX1 (as for triangles), the Z
 	//   texture TEX2
+	OGL_GXvtxLayout = -1;
 	GX_ClearVtxDesc();
 	GX_SetVtxDesc(GX_VA_PTNMTXIDX, GX_PNMTX0);
 	GX_SetVtxDesc(GX_VA_TEX2MTXIDX, GX_TEXMTX0);
@@ -1457,16 +1478,17 @@ void OGL_DrawRect( int ulx, int uly, int lrx, int lry, float *color )
 
 	if ((gDP.otherMode.depthSource == G_ZS_PRIM)||OGL.GXuseAlphaCompare)
 	{
-		GX_SetZCompLoc(GX_FALSE);	// Do Z-compare after texturing. (i.e. use Ztex)
+		OGL_GXsetZCompLoc(GX_FALSE);	// Do Z-compare after texturing. (i.e. use Ztex)
 		cache.GXZTexPrimCnt++;
 	}
 	else
 	{
-		GX_SetZCompLoc(GX_TRUE);	// Do Z-compare before texturing.
+		OGL_GXsetZCompLoc(GX_TRUE);	// Do Z-compare before texturing.
 		cache.GXnoZTexPrimCnt++;
 	}
 
 	//set vertex description here
+	OGL_GXvtxLayout = -1;
 	GX_ClearVtxDesc();
 	GX_SetVtxDesc(GX_VA_PTNMTXIDX, GX_PNMTX0);
 	GX_SetVtxDesc(GX_VA_TEX2MTXIDX, GX_TEXMTX0);
@@ -1793,16 +1815,17 @@ void OGL_DrawTexturedRect( float ulx, float uly, float lrx, float lry, float uls
 
 	if ((gDP.otherMode.depthSource == G_ZS_PRIM)||OGL.GXuseAlphaCompare)
 	{
-		GX_SetZCompLoc(GX_FALSE);	// Do Z-compare after texturing. (i.e. use Ztex)
+		OGL_GXsetZCompLoc(GX_FALSE);	// Do Z-compare after texturing. (i.e. use Ztex)
 		cache.GXZTexPrimCnt++;
 	}
 	else
 	{
-		GX_SetZCompLoc(GX_TRUE);	// Do Z-compare before texturing.
+		OGL_GXsetZCompLoc(GX_TRUE);	// Do Z-compare before texturing.
 		cache.GXnoZTexPrimCnt++;
 	}
 
 	//set vertex description here
+	OGL_GXvtxLayout = -1;
 	GX_ClearVtxDesc();
 	GX_SetVtxDesc(GX_VA_PTNMTXIDX, GX_PNMTX0);
 	GX_SetVtxDesc(GX_VA_TEX0MTXIDX, GX_TEXMTX0);
@@ -2033,6 +2056,14 @@ void OGL_GXinitDlist()
 	GX_SetZTexture(GX_ZT_DISABLE,GX_TF_Z8,0);
 	OGL.GXuseAlphaCompare = false;
 	GX_SetZCompLoc(GX_TRUE);	// Do Z-compare before texturing.
+	OGL_GXinvalidateVtxState();
+	OGL_GXzCompLoc = GX_TRUE;
+	// The triangles' vertex format; nothing else uses GX_VTXFMT2
+	GX_SetVtxAttrFmt(GX_VTXFMT2, GX_VA_POS, GX_POS_XYZ, GX_F32, 0);
+	GX_SetVtxAttrFmt(GX_VTXFMT2, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
+	GX_SetVtxAttrFmt(GX_VTXFMT2, GX_VA_TEX0, GX_TEX_ST, GX_F32, 0);
+	GX_SetVtxAttrFmt(GX_VTXFMT2, GX_VA_TEX1, GX_TEX_ST, GX_F32, 0);
+	GX_SetVtxAttrFmt(GX_VTXFMT2, GX_VA_TEX2, GX_TEX_ST, GX_F32, 0);
 	OGL.GXrenderTexRect = false;
 	OGL.GXforceClampS0 = false;
 	OGL.GXforceClampT0 = false;

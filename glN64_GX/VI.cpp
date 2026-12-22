@@ -282,6 +282,7 @@ void VI_GX_showLoadIcon()
 	guOrtho(GXprojection2D, 0, 480, 0, 640, 0, 1);
 	GX_LoadProjectionMtx(GXprojection2D, GX_ORTHOGRAPHIC); //load current 2D projection matrix
 	//draw rectangle from ulx,uly to lrx,lry
+	OGL_GXinvalidateVtxState();
 	GX_ClearVtxDesc();
 	GX_SetVtxDesc(GX_VA_PTNMTXIDX, GX_PNMTX2);
 	GX_SetVtxDesc(GX_VA_POS, GX_DIRECT);
@@ -348,6 +349,7 @@ void VI_GX_showLoadIcon()
 	GX_SetViewport((f32) OGL.GXorigX,(f32) OGL.GXorigY,(f32) OGL.GXwidth,(f32) OGL.GXheight, 0.0f, 1.0f);
 	GX_SetScissor((u32) 0,(u32) 0,(u32) OGL.width,(u32) OGL.height);	//Set to the same size as the viewport.
 
+	OGL_GXinvalidateVtxState();
 	GX_ClearVtxDesc();
 	GX_SetVtxDesc(GX_VA_PTNMTXIDX, GX_PNMTX2);
 	GX_SetVtxDesc(GX_VA_POS, GX_DIRECT);
@@ -454,6 +456,7 @@ void VI_GX_cleanUp()
 	GX_SetScissor((u32) 0,(u32) 0,(u32) OGL.width,(u32) OGL.height);
 	GX_SetAlphaCompare(GX_ALWAYS,0,GX_AOP_AND,GX_ALWAYS,0);
 	GX_SetZCompLoc(GX_TRUE);	// Do Z-compare before texturing.
+	OGL_GXinvalidateVtxState();
 }
 
 extern heap_cntrl* GXtexCache;
@@ -632,6 +635,7 @@ void VI_GX_renderCpuFramebuffer()
 	v1 = (float)VI.height / (float)FBtexH;
 
 	//set vertex description
+	OGL_GXinvalidateVtxState();
 	GX_ClearVtxDesc();
 	GX_SetVtxDesc(GX_VA_PTNMTXIDX, GX_PNMTX0);
 	GX_SetVtxDesc(GX_VA_TEX0MTXIDX, GX_TEXMTX0);

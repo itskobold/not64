@@ -532,6 +532,7 @@ void FrameBuffer_RenderBuffer( u32 address )
 //			glDrawBuffer( GL_FRONT );
 
 			//set vertex description here
+			OGL_GXinvalidateVtxState();
 			GX_ClearVtxDesc();
 			GX_SetVtxDesc(GX_VA_PTNMTXIDX, GX_PNMTX0);
 			GX_SetVtxDesc(GX_VA_TEX0MTXIDX, GX_TEXMTX0);
@@ -667,6 +668,7 @@ void FrameBuffer_RestoreBuffer( u32 address, u16 size, u16 width )
 			v1 = (float)current->texture->height / (float)current->texture->realHeight;
 
 			//set vertex description here
+			OGL_GXinvalidateVtxState();
 			GX_ClearVtxDesc();
 			GX_SetVtxDesc(GX_VA_PTNMTXIDX, GX_PNMTX0);
 			GX_SetVtxDesc(GX_VA_TEX0MTXIDX, GX_TEXMTX0);
