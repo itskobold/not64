@@ -692,7 +692,7 @@ void gDPLoadTile( u32 tile, u32 uls, u32 ult, u32 lrs, u32 lrt )
  		dest += line;
 	}
 
-	TMEM_UpdateMirror();
+	TMEM_UpdateMirror( gDP.loadTile->tmem, (u32)((destEnd + 7) >> 3) );
 	gDP.textureMode = TEXTUREMODE_NORMAL;
 	gDP.loadType = LOADTYPE_TILE;
 	gDP.changed |= CHANGED_TMEM;
@@ -791,7 +791,8 @@ void gDPLoadBlock( u32 tile, u32 uls, u32 ult, u32 lrs, u32 dxt )
 		memcpy( dest, src, bytes );
 #endif // _BIG_ENDIAN
 
-	TMEM_UpdateMirror();
+	// The rows, the rest of the last and its interleave stay within these
+	TMEM_UpdateMirror( gDP.loadTile->tmem, gDP.loadTile->tmem + ((bytes + 7) >> 3) );
 	gDP.textureMode = TEXTUREMODE_NORMAL;
 	gDP.loadType = LOADTYPE_BLOCK;
 	gDP.changed |= CHANGED_TMEM;
@@ -837,7 +838,7 @@ void gDPLoadTLUT( u32 tile, u32 uls, u32 ult, u32 lrs, u32 lrt )
 		}
 	}
 
-	TMEM_UpdateMirror();
+	TMEM_UpdateMirror( tmem, tmem + count );
 	gDP.changed |= CHANGED_TMEM;
 
 #ifdef DEBUG

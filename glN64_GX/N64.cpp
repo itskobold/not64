@@ -26,9 +26,17 @@ u8 *IMEM;
 // so that a texel row or hash starting near the end wraps the way real TMEM does
 u64 TMEM[TMEM_SIZE * 2] ATTRIBUTE_ALIGN(32);
 
-void TMEM_UpdateMirror()
+// Bumped whenever TMEM is written, so that what was computed from TMEM (the
+//   texture cache's hashes) is known to still hold while it is unchanged
+u32 TMEMgen = 1;
+
+// TMEM words start..end-1 were written: mirror them
+void TMEM_UpdateMirror( u32 start, u32 end )
 {
-	memcpy( &TMEM[TMEM_SIZE], &TMEM[0], TMEM_SIZE * sizeof( u64 ) );
+	if (end > TMEM_SIZE) end = TMEM_SIZE;
+	if (start < end)
+		memcpy( &TMEM[TMEM_SIZE + start], &TMEM[start], (end - start) * sizeof( u64 ) );
+	TMEMgen++;
 }
 u8 *RDRAM;
 u32 RDRAMSize;

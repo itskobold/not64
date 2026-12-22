@@ -49,7 +49,8 @@ extern u8 *IMEM;
 extern u8 *RDRAM;
 #define TMEM_SIZE 512
 extern u64 TMEM[TMEM_SIZE * 2];
-void TMEM_UpdateMirror();
+void TMEM_UpdateMirror( u32 start, u32 end );
+extern u32 TMEMgen;
 extern u32 RDRAMSize;
 
 #endif
