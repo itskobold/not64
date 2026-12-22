@@ -28,6 +28,7 @@
 #include <ogc/pad.h>
 #include <ogc/lwp_watchdog.h>
 #include "controller.h"
+#include "wfctl.h"
 
 enum {
 	STICK_AS_ANALOG = 1, SUBSTICK_AS_ANALOG = 2, BUTTON_AS_ANALOG = 3,
@@ -327,4 +328,15 @@ static void refreshAvailable(void){
 	for(i=0; i<4; ++i){
 		available(i);
 	}
+}
+
+// L and R as the defaults have them, pushed past the middle (a full press is past it too); Start
+// and Z as the Start + Z filter lets them through
+unsigned int wfctl_mask_GC(int b){
+	static const unsigned int mask[] = { // G_A .. G_C_RIGHT
+		PAD_BUTTON_A, PAD_BUTTON_B, PAD_BUTTON_X, PAD_BUTTON_Y, GC_BUTTON_Z, GC_TRIGGER_L, GC_TRIGGER_R,
+		PAD_BUTTON_START, PAD_BUTTON_UP, PAD_BUTTON_DOWN, PAD_BUTTON_LEFT, PAD_BUTTON_RIGHT,
+		GC_SUBSTICK_UP, GC_SUBSTICK_DOWN, GC_SUBSTICK_LEFT, GC_SUBSTICK_RIGHT,
+	};
+	return (b >= WFB_G_A && b <= WFB_G_C_RIGHT) ? mask[b - WFB_G_A] : 0;
 }

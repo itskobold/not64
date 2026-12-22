@@ -27,6 +27,7 @@
 #include <math.h>
 #include <wiiuse/wpad.h>
 #include "controller.h"
+#include "wfctl.h"
 
 enum { STICK_X, STICK_Y };
 static float getStickValue(joystick_t* j, int axis, float maxAbsValue){
@@ -277,4 +278,20 @@ static void refreshAvailableCC(void){
 	for(i=0; i<4; ++i){
 		availableCC(i);
 	}
+}
+
+unsigned int wfctl_mask_Classic(int b){
+	static const unsigned int mask[] = { // C_A .. C_RS_RIGHT
+		CLASSIC_CTRL_BUTTON_A, CLASSIC_CTRL_BUTTON_B, CLASSIC_CTRL_BUTTON_X, CLASSIC_CTRL_BUTTON_Y,
+		CLASSIC_CTRL_BUTTON_FULL_L, CLASSIC_CTRL_BUTTON_FULL_R, CLASSIC_CTRL_BUTTON_ZL, CLASSIC_CTRL_BUTTON_ZR,
+		CLASSIC_CTRL_BUTTON_PLUS, CLASSIC_CTRL_BUTTON_MINUS, CLASSIC_CTRL_BUTTON_HOME,
+		CLASSIC_CTRL_BUTTON_UP, CLASSIC_CTRL_BUTTON_DOWN, CLASSIC_CTRL_BUTTON_LEFT, CLASSIC_CTRL_BUTTON_RIGHT,
+		RSTICK_U, RSTICK_D, RSTICK_L, RSTICK_R,
+	};
+	return (b >= WFB_C_A && b <= WFB_C_RS_RIGHT) ? mask[b - WFB_C_A] : 0;
+}
+
+// R or ZR (the N64 R's default), as one button
+unsigned int wfctl_mask_Classic_R_OR_ZR(void){
+	return R_OR_ZR;
 }
