@@ -76,6 +76,8 @@ static inline u64 now_us(void) {
 // Benchmark for the Dolphin harness: the Wii time taken to reach every 300th
 //   VI since the game started, and the frames drawn by then
 static unsigned int bench_vis, bench_frames;
+// VIs since the game started (gc_input's scripted input goes by it)
+unsigned int dlog_vi_count(void) { return bench_vis; }
 static void bench_tick(void) {
 	static u64 start;
 	u64 now = now_us();

@@ -3,6 +3,8 @@
 # off. See tools/dolphin/README.md.
 #
 # Usage: tools/dolphin/run.sh [-d DOL] ROM SECONDS [Key=Value ...]
+#   env INPUT="600 610 START;900 910 A": button presses by VI (DOLPHIN_LOG builds)
+#   env DOLPHIN_ARGS="-C Dolphin.Core.AccurateCPUCache=True": more Dolphin options
 #   -d DOL        the build to run (default: wii64-glN64.dol in the repo root)
 #   ROM           an N64 ROM; copied to the virtual SD card's ROMS/N64 folder
 #   SECONDS       how long to run before Dolphin is closed
@@ -71,6 +73,13 @@ done
 	echo "rompath = \"sd:/ROMS/N64/$ROM_NAME\""
 } > "$SD/not64/settings.cfg"
 
+# Scripted input (DOLPHIN_LOG builds): INPUT="FROM TO BUTTON...;..." becomes
+#   sd:/not64/input.txt, player 1's only input (see gc_input/input.c)
+rm -f "$SD/not64/input.txt"
+if [[ -n "${INPUT:-}" ]]; then
+	tr ';' '\n' <<< "$INPUT" > "$SD/not64/input.txt"
+fi
+
 # Dolphin's settings, rewritten each run. The SD card is synced from $SD.
 #   EFBToTextureEnable = False: EFB copies must reach emulated RAM, as they do
 #   on a Wii (the framebuffer copy back to RDRAM reads them with the CPU)
@@ -106,6 +115,9 @@ WriteToWindow = False
 OSREPORT = True
 OSREPORT_HLE = True
 BOOT = True
+VIDEO = True
+COMMANDPROCESSOR = True
+GPFIFO = True
 EOF
 
 rm -rf "$USER_DIR/Dump" "$USER_DIR/Logs"
@@ -118,6 +130,7 @@ rm -rf "$USER_DIR/Dump" "$USER_DIR/Logs"
 	-C Dolphin.Core.MMU=True \
 	-C "Dolphin.DSP.Backend=No Audio Output" -C Dolphin.DSP.Volume=0 \
 	-C Dolphin.DSP.DumpAudio=$DUMPA -C Dolphin.DSP.DumpAudioSilent=True \
+	${DOLPHIN_ARGS:-} \
 	> "$WORK/dolphin-out.txt" 2>&1 &
 PID=$!
 sleep "$SECS"

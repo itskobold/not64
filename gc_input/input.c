@@ -204,8 +204,81 @@ static void reassign_in_game(void){
 	auto_assign_controllers();
 }
 
+#ifdef DOLPHIN_LOG
+#include <stdlib.h>
+/* Scripted input for the Dolphin harness: sd:/not64/input.txt, one line per
+ * press, "FROM TO BUTTON..." with FROM and TO in VIs since the game started
+ * and BUTTON one of A B Z START L R UP DOWN LEFT RIGHT CU CD CL CR, or X=n
+ * or Y=n for the stick. When the file exists, it is player 1's only input */
+#define SCRIPT_MAX 64
+static struct { unsigned int from, to; BUTTONS keys; } script[SCRIPT_MAX];
+static int script_len = -1;
+
+static void script_load(void)
+{
+	char line[160];
+	FILE *f = fopen("sd:/not64/input.txt", "r");
+	script_len = 0;
+	if (!f) return;
+	while (script_len < SCRIPT_MAX && fgets(line, sizeof(line), f)) {
+		char *tok, *save;
+		unsigned int from, to;
+		BUTTONS k;
+		if (sscanf(line, "%u %u", &from, &to) != 2) continue;
+		k.Value = 0;
+		strtok_r(line, " \t\r\n", &save);
+		strtok_r(NULL, " \t\r\n", &save);
+		while ((tok = strtok_r(NULL, " \t\r\n", &save))) {
+			if (!strcmp(tok, "A")) k.A_BUTTON = 1;
+			else if (!strcmp(tok, "B")) k.B_BUTTON = 1;
+			else if (!strcmp(tok, "Z")) k.Z_TRIG = 1;
+			else if (!strcmp(tok, "START")) k.START_BUTTON = 1;
+			else if (!strcmp(tok, "L")) k.L_TRIG = 1;
+			else if (!strcmp(tok, "R")) k.R_TRIG = 1;
+			else if (!strcmp(tok, "UP")) k.U_DPAD = 1;
+			else if (!strcmp(tok, "DOWN")) k.D_DPAD = 1;
+			else if (!strcmp(tok, "LEFT")) k.L_DPAD = 1;
+			else if (!strcmp(tok, "RIGHT")) k.R_DPAD = 1;
+			else if (!strcmp(tok, "CU")) k.U_CBUTTON = 1;
+			else if (!strcmp(tok, "CD")) k.D_CBUTTON = 1;
+			else if (!strcmp(tok, "CL")) k.L_CBUTTON = 1;
+			else if (!strcmp(tok, "CR")) k.R_CBUTTON = 1;
+			else if (!strncmp(tok, "X=", 2)) k.X_AXIS = atoi(tok + 2);
+			else if (!strncmp(tok, "Y=", 2)) k.Y_AXIS = atoi(tok + 2);
+		}
+		script[script_len].from = from;
+		script[script_len].to = to;
+		script[script_len].keys = k;
+		script_len++;
+	}
+	fclose(f);
+	dlog("input script: %d presses", script_len);
+}
+
+static int script_keys(int Control, BUTTONS *Keys)
+{
+	unsigned int vi;
+	int i;
+	if (script_len < 0) script_load();
+	if (script_len == 0) return 0;
+	Keys->Value = 0;
+	if (Control != 0) return 1;
+	vi = dlog_vi_count();
+	for (i = 0; i < script_len; i++)
+		if (vi >= script[i].from && vi < script[i].to) {
+			static int last = -1;
+			Keys->Value |= script[i].keys.Value;
+			if (last != i) { dlog("input script: VI %u press %d", vi, i); last = i; }
+		}
+	return 1;
+}
+#endif
+
 EXPORT void CALL GetKeys(int Control, BUTTONS * Keys )
 {
+#ifdef DOLPHIN_LOG
+	if (script_keys(Control, Keys)) return;
+#endif
 	reassign_in_game();
 	if(!player_usable(Control)){
 		memset(Keys, 0, sizeof(BUTTONS));
