@@ -15,6 +15,7 @@
 #   OVERCLOCK           Dolphin's CPU clock multiplier (default 4.0). Use 1.0
 #                       to measure speed at a real Wii's clock
 #   DUMP_FRAMES         0 to skip dumping frames (default 1)
+#   DUMP_AUDIO          1 to dump the audio output to Dump/Audio (default 0)
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -24,6 +25,7 @@ DOL="$REPO_ROOT/wii64-glN64.dol"
 OVERCLOCK="${OVERCLOCK:-4.0}"
 DUMP_FRAMES="${DUMP_FRAMES:-1}"
 if [[ "$DUMP_FRAMES" == 1 ]]; then DUMP=True; else DUMP=False; fi
+if [[ "${DUMP_AUDIO:-0}" == 1 ]]; then DUMPA=True; else DUMPA=False; fi
 
 usage() { sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
@@ -115,6 +117,7 @@ rm -rf "$USER_DIR/Dump" "$USER_DIR/Logs"
 	-C Dolphin.Core.OverclockEnable=True -C Dolphin.Core.Overclock=$OVERCLOCK \
 	-C Dolphin.Core.MMU=True \
 	-C "Dolphin.DSP.Backend=No Audio Output" -C Dolphin.DSP.Volume=0 \
+	-C Dolphin.DSP.DumpAudio=$DUMPA -C Dolphin.DSP.DumpAudioSilent=True \
 	> "$WORK/dolphin-out.txt" 2>&1 &
 PID=$!
 sleep "$SECS"

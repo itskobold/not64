@@ -27,6 +27,22 @@
 #include "Audio_#1.1.h"
 #include "../main/timers.h"
 #include "../main/wii64config.h"
+#ifdef DOLPHIN_LOG
+#include "../main/dolphin_log.h"
+
+// A running hash of the samples the game hands over, logged every 256
+//   buffers: a change to the audio emulation that keeps the output shows
+//   the same hashes (in a game that runs the same every time)
+static void log_audio_hash(const char *stream, unsigned int length)
+{
+	static uint32_t hash = 2166136261u, buffers = 0;
+	unsigned int i;
+	for (i = 0; i < length; i++)
+		hash = (hash ^ (unsigned char)stream[i]) * 16777619u;
+	if ((++buffers & 255) == 0)
+		dlog("audio %u buffers hash %08x", buffers, hash);
+}
+#endif
 
 AUDIO_INFO AudioInfo;
 extern float VILimit;
@@ -106,6 +122,9 @@ EXPORT void CALL AiLenChanged(void)
 		else if (length > AI_RDRAM_SIZE - addr)
 			length = AI_RDRAM_SIZE - addr;
 		char *stream = AudioInfo.RDRAM + addr;
+#ifdef DOLPHIN_LOG
+		log_audio_hash(stream, length);
+#endif
 		
 		if (length > 0 && buffered + (int)length < BUFFER_SIZE) {
 			do {
