@@ -143,7 +143,7 @@ static char FRAME_STRINGS[46][23] =
 	//Strings for Audio tab [35]
 	  "Disable Audio",
 	  "Speed Limit",
-	  "Scale Pitch",
+	  "Audio Sync",
 	  "Yes",
 	  "No",
 	  "VI",
@@ -255,7 +255,7 @@ struct TextBoxInfo
 	//TextBoxes for Audio Tab (starts at textBox[11])
 	{	NULL,	FRAME_STRINGS[35],	210.0,	128.0,	 1.0,	true }, // Disable Audio: Yes/No
 	{	NULL,	FRAME_STRINGS[36],	150.0,	198.0,	 1.0,	true }, // Speed Limit: Off/VI/DL
-	{	NULL,	FRAME_STRINGS[37],	210.0,	268.0,	 1.0,	true }, // Scale Pitch: Yes/No
+	{	NULL,	FRAME_STRINGS[37],	210.0,	268.0,	 1.0,	true }, // Audio Sync (time-stretch): Yes/No
 	//TextBoxes for Saves Tab (starts at textBox[14])
 	{	NULL,	FRAME_STRINGS[42],	200.0,	128.0,	 1.0,	true }, // Auto Load Native Saves: Yes/No
 	{	NULL,	FRAME_STRINGS[43],	200.0,	198.0,	 1.0,	true }, // Auto Save Native Saves: Yes/No
