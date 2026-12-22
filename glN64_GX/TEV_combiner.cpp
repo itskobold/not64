@@ -303,6 +303,197 @@ static bool TEV_opsRead( CombinerStage *st, int from, int v1, int v2 )
 	return false;
 }
 
+// Whether args can share a stage: one texture, one konst
+static inline bool TEV_canFuse( bool alpha, int p1, int p2, int p3 = -1 )
+{
+	return (TEV_stageTex( p1, p2, p3 ) != TEV_TEXCONFLICT) &&
+	       (TEV_stageKonst( alpha, p1, p2, p3 ) != TEV_KCONFLICT);
+}
+
+// Ops the generic path takes a stage each for, fused into one stage: a load
+//   with the ops after it (p*q + r, p*q, p + q, p - q, and the first stage
+//   of the exact (p - B)*C + D), and a multiply with an add (A0*q + r). The
+//   result is the same: no intermediate value is clamped or leaves 0..1.
+//   Returns the number of ops taken, 0 for none
+static int TEV_fuseAlpha( CombinerStage *st, int j, u8 &cur, u8 &prod, bool exact )
+{
+	CombinerOp *op = &st->op[j];
+	int left = st->numOps - j;
+	if (left < 2)
+		return 0;
+
+	if (op[0].op == LOAD)
+	{
+		int p = op[0].param1;
+		if (op[1].op == SUB)
+		{
+			int q = op[1].param1;
+			if (exact && (left >= 4) && (op[2].op == MUL) && (op[3].op == ADD))
+			{
+				int C = op[2].param1, D = op[3].param1;
+				if ((q == ONE) || !TEV_canFuse( true, p, C, D ) || !TEV_canFuse( true, q, C ))
+					return 0;
+				//A0 = D + p*C
+				TEV_setAlpha( cur, GX_CA_ZERO, TEVArgs[p].TEV_alphaIn, TEVArgs[C].TEV_alphaIn, TEVArgs[D].TEV_alphaIn,
+					GX_TEV_ADD, GX_TEVREG0, p, C, D );
+				prod = cur++;
+				//A0 = A0 - q*C
+				TEV_setAlpha( cur, GX_CA_ZERO, TEVArgs[q].TEV_alphaIn, TEVArgs[C].TEV_alphaIn, GX_CA_A0,
+					GX_TEV_SUB, GX_TEVREG0, q, C );
+				prod = cur++;
+				return 4;
+			}
+			// 1 - q has its own form
+			if ((p == ONE) || !TEV_canFuse( true, p, q ))
+				return 0;
+			//A0 = p - q
+			TEV_setAlpha( cur, TEVArgs[q].TEV_alphaIn, GX_CA_ZERO, GX_CA_ZERO, TEVArgs[p].TEV_alphaIn,
+				GX_TEV_SUB, GX_TEVREG0, p, q );
+			prod = cur++;
+			return 2;
+		}
+		if (op[1].op == MUL)
+		{
+			int q = op[1].param1;
+			if ((left >= 3) && (op[2].op == ADD) && TEV_canFuse( true, p, q, op[2].param1 ))
+			{
+				int r = op[2].param1;
+				//A0 = r + p*q
+				TEV_setAlpha( cur, GX_CA_ZERO, TEVArgs[p].TEV_alphaIn, TEVArgs[q].TEV_alphaIn, TEVArgs[r].TEV_alphaIn,
+					GX_TEV_ADD, GX_TEVREG0, p, q, r );
+				prod = cur++;
+				return 3;
+			}
+			if (!TEV_canFuse( true, p, q ))
+				return 0;
+			//A0 = p*q
+			TEV_setAlpha( cur, GX_CA_ZERO, TEVArgs[p].TEV_alphaIn, TEVArgs[q].TEV_alphaIn, GX_CA_ZERO,
+				GX_TEV_ADD, GX_TEVREG0, p, q );
+			prod = cur++;
+			return 2;
+		}
+		if (op[1].op == ADD)
+		{
+			int q = op[1].param1;
+			if (!TEV_canFuse( true, p, q ))
+				return 0;
+			//A0 = q + p
+			TEV_setAlpha( cur, TEVArgs[p].TEV_alphaIn, GX_CA_ZERO, GX_CA_ZERO, TEVArgs[q].TEV_alphaIn,
+				GX_TEV_ADD, GX_TEVREG0, p, q );
+			prod = cur++;
+			return 2;
+		}
+		return 0;
+	}
+
+	if ((j > 0) && (op[0].op == MUL) && (op[1].op == ADD))
+	{
+		int p = op[0].param1, q = op[1].param1;
+		if (!TEV_canFuse( true, p, q ))
+			return 0;
+		//A0 = q + A0*p
+		TEV_clampAlpha( prod );
+		TEV_setAlpha( cur, GX_CA_ZERO, GX_CA_A0, TEVArgs[p].TEV_alphaIn, TEVArgs[q].TEV_alphaIn,
+			GX_TEV_ADD, GX_TEVREG0, p, q );
+		prod = cur++;
+		return 2;
+	}
+	return 0;
+}
+
+// As TEV_fuseAlpha, for color
+static int TEV_fuseColor( CombinerStage *st, int j, u8 &cur, u8 &prod, bool exact )
+{
+	CombinerOp *op = &st->op[j];
+	int left = st->numOps - j;
+	if (left < 2)
+		return 0;
+
+	if (op[0].op == LOAD)
+	{
+		int p = op[0].param1;
+		if (op[1].op == SUB)
+		{
+			int q = op[1].param1;
+			if (exact && (left >= 4) && (op[2].op == MUL) && (op[3].op == ADD))
+			{
+				int C = op[2].param1, D = op[3].param1;
+				if (((q == K4) && (C == K5)) || !TEV_canFuse( false, p, C, D ) || !TEV_canFuse( false, q, C ))
+					return 0;
+				//C0 = D + p*C
+				TEV_alignColor( cur, p, C, D );
+				TEV_setColor( cur, GX_CC_ZERO, TEVArgs[p].TEV_colorIn, TEVArgs[C].TEV_colorIn, TEVArgs[D].TEV_colorIn,
+					GX_TEV_ADD, GX_TEVREG0, TEVArgs[p].KonstAAA || TEVArgs[C].KonstAAA || TEVArgs[D].KonstAAA, p, C, D );
+				prod = cur++;
+				//C0 = C0 - q*C
+				TEV_alignColor( cur, q, C );
+				TEV_setColor( cur, GX_CC_ZERO, TEVArgs[q].TEV_colorIn, TEVArgs[C].TEV_colorIn, GX_CC_C0,
+					GX_TEV_SUB, GX_TEVREG0, TEVArgs[q].KonstAAA || TEVArgs[C].KonstAAA, q, C );
+				prod = cur++;
+				return 4;
+			}
+			if ((p == ONE) || !TEV_canFuse( false, p, q ))
+				return 0;
+			//C0 = p - q
+			TEV_alignColor( cur, p, q );
+			TEV_setColor( cur, TEVArgs[q].TEV_colorIn, GX_CC_ZERO, GX_CC_ZERO, TEVArgs[p].TEV_colorIn,
+				GX_TEV_SUB, GX_TEVREG0, TEVArgs[p].KonstAAA || TEVArgs[q].KonstAAA, p, q );
+			prod = cur++;
+			return 2;
+		}
+		if (op[1].op == MUL)
+		{
+			int q = op[1].param1;
+			if ((left >= 3) && (op[2].op == ADD) && TEV_canFuse( false, p, q, op[2].param1 ))
+			{
+				int r = op[2].param1;
+				//C0 = r + p*q
+				TEV_alignColor( cur, p, q, r );
+				TEV_setColor( cur, GX_CC_ZERO, TEVArgs[p].TEV_colorIn, TEVArgs[q].TEV_colorIn, TEVArgs[r].TEV_colorIn,
+					GX_TEV_ADD, GX_TEVREG0, TEVArgs[p].KonstAAA || TEVArgs[q].KonstAAA || TEVArgs[r].KonstAAA, p, q, r );
+				prod = cur++;
+				return 3;
+			}
+			if (!TEV_canFuse( false, p, q ))
+				return 0;
+			//C0 = p*q
+			TEV_alignColor( cur, p, q );
+			TEV_setColor( cur, GX_CC_ZERO, TEVArgs[p].TEV_colorIn, TEVArgs[q].TEV_colorIn, GX_CC_ZERO,
+				GX_TEV_ADD, GX_TEVREG0, TEVArgs[p].KonstAAA || TEVArgs[q].KonstAAA, p, q );
+			prod = cur++;
+			return 2;
+		}
+		if (op[1].op == ADD)
+		{
+			int q = op[1].param1;
+			if (!TEV_canFuse( false, p, q ))
+				return 0;
+			//C0 = q + p
+			TEV_alignColor( cur, p, q );
+			TEV_setColor( cur, TEVArgs[p].TEV_colorIn, GX_CC_ZERO, GX_CC_ZERO, TEVArgs[q].TEV_colorIn,
+				GX_TEV_ADD, GX_TEVREG0, TEVArgs[p].KonstAAA || TEVArgs[q].KonstAAA, p, q );
+			prod = cur++;
+			return 2;
+		}
+		return 0;
+	}
+
+	if ((j > 0) && (op[0].op == MUL) && (op[1].op == ADD))
+	{
+		int p = op[0].param1, q = op[1].param1;
+		if (!TEV_canFuse( false, p, q ))
+			return 0;
+		//C0 = q + C0*p
+		TEV_clampColor( prod );
+		TEV_alignColor( cur, p, q );
+		TEV_setColor( cur, GX_CC_ZERO, GX_CC_C0, TEVArgs[p].TEV_colorIn, TEVArgs[q].TEV_colorIn,
+			GX_TEV_ADD, GX_TEVREG0, TEVArgs[p].KonstAAA || TEVArgs[q].KonstAAA, p, q );
+		prod = cur++;
+		return 2;
+	}
+	return 0;
+}
+
 // One combiner cycle of alpha, from stage cur on. prod is the stage that last
 //   wrote A0 (the running value), clamped when A0 is read as a, b or c: the
 //   TEV takes only the low 8 bits there. exact: (A - B)*C + D as
@@ -314,8 +505,11 @@ static void TEV_compileAlpha( CombinerStage *st, u8 &cur, u8 &prod, bool exact, 
 	{
 		CombinerOp *op = &st->op[j];
 
+		int fused = TEV_fuseAlpha( st, j, cur, prod, exact );
+		if (fused)
+			j += fused - 1;
 		// Bounds first: op[j+1] and op[j+2] must exist
-		if (exact && ((st->numOps - j) >= 3) &&
+		else if (exact && ((st->numOps - j) >= 3) &&
 		    (op[0].op == SUB) && (op[1].op == MUL) && (op[2].op == ADD))
 		{
 			int B = op[0].param1, C = op[1].param1, D = op[2].param1;
@@ -475,7 +669,10 @@ static void TEV_compileColor( CombinerStage *st, u8 &cur, u8 &prod, bool exact )
 	{
 		CombinerOp *op = &st->op[j];
 
-		if (exact && ((st->numOps - j) >= 3) &&
+		int fused = TEV_fuseColor( st, j, cur, prod, exact );
+		if (fused)
+			j += fused - 1;
+		else if (exact && ((st->numOps - j) >= 3) &&
 		    (op[0].op == SUB) && (op[1].op == MUL) && (op[2].op == ADD))
 		{
 			int B = op[0].param1, C = op[1].param1, D = op[2].param1;
@@ -751,6 +948,21 @@ void Uninit_TEV_combine()	//Never Called...
 	}*/
 }
 
+// The colors last written to TEVREG1, TEVREG2 and KCOLOR0..3, so that only
+//   changed ones are written again (invalid after Reset_TEV_combine)
+static u32 TEVcolorShadow[6];
+static bool TEVcolorShadowValid[6];
+
+static inline bool TEV_colorChanged( int slot, GXColor c )
+{
+	u32 v = ((u32)c.r << 24) | ((u32)c.g << 16) | ((u32)c.b << 8) | c.a;
+	if (TEVcolorShadowValid[slot] && (TEVcolorShadow[slot] == v))
+		return false;
+	TEVcolorShadow[slot] = v;
+	TEVcolorShadowValid[slot] = true;
+	return true;
+}
+
 void Update_TEV_combine_Colors( TEVCombiner *TEVcombiner )	//Called from OGL_UpdateStates()
 {
 	//Set Constant TEV registers
@@ -760,13 +972,15 @@ void Update_TEV_combine_Colors( TEVCombiner *TEVcombiner )	//Called from OGL_Upd
 	GXconstantColor.g = GXcastf32u8(gDP.primColor.g);
 	GXconstantColor.b = GXcastf32u8(gDP.primColor.b);
 	GXconstantColor.a = GXcastf32u8(gDP.primColor.a);
-	GX_SetTevColor(GX_TEVREG1, GXconstantColor);
+	if (TEV_colorChanged( 0, GXconstantColor ))
+		GX_SetTevColor(GX_TEVREG1, GXconstantColor);
 
 	GXconstantColor.r = GXcastf32u8(gDP.envColor.r);
 	GXconstantColor.g = GXcastf32u8(gDP.envColor.g);
 	GXconstantColor.b = GXcastf32u8(gDP.envColor.b);
 	GXconstantColor.a = GXcastf32u8(gDP.envColor.a);
-	GX_SetTevColor(GX_TEVREG2, GXconstantColor);
+	if (TEV_colorChanged( 1, GXconstantColor ))
+		GX_SetTevColor(GX_TEVREG2, GXconstantColor);
 
 	for (int i = 0; i < TEV_MAX_CONST; i++)
 	{
@@ -805,7 +1019,8 @@ void Update_TEV_combine_Colors( TEVCombiner *TEVcombiner )	//Called from OGL_Upd
 				GXconstantColor.a = (gDP.convert.k5 * gDP.convert.k4 + 0x80) >> 8;
 				break;
 			}
-			GX_SetTevKColor(TEVconstRegs[TEVcombiner->TEVconstant[i]].tev_regid, GXconstantColor);
+			if (TEV_colorChanged( 2 + TEVcombiner->TEVconstant[i], GXconstantColor ))
+				GX_SetTevKColor(TEVconstRegs[TEVcombiner->TEVconstant[i]].tev_regid, GXconstantColor);
 
 #ifdef DBGCOMBINE
 #ifdef GLN64_SDLOG
@@ -1004,6 +1219,8 @@ void Update_TEV_combine_Ztex()
 void Reset_TEV_combine()
 {
 	TEVztexStage = -1;
+	for (int i = 0; i < 6; i++)
+		TEVcolorShadowValid[i] = false;
 }
 
 // ****************************
