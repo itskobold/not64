@@ -49,6 +49,7 @@ extern "C" {
 #include "rom.h"
 #include "plugin.h"
 #include "../gc_input/controller.h"
+#include "../gc_input/wfctl.h"
 
 #include "../r4300/interupt.h"
 #include "../r4300/r4300.h"
@@ -364,6 +365,9 @@ int main(int argc, char* argv[]){
 				fclose(f);
 			}
 #endif //HW_RVL
+			// Load Button Slot "Last used" (the default): the mappings in use when it last ran
+			if(loadButtonSlot == LOADBUTTON_DEFAULT)
+				load_controls_in_use("fat:/not64/controls.cfg");
 		} else
 			readArgs(argc, argv);
 	}
@@ -410,6 +414,8 @@ int main(int argc, char* argv[]){
 				fclose(f);
 			}
 #endif //HW_RVL
+			if(loadButtonSlot == LOADBUTTON_DEFAULT)
+				load_controls_in_use("sd:/not64/controls.cfg");
 		} else
 			readArgs(argc, argv);
 	}
@@ -825,6 +831,9 @@ void writeConfig(FILE* f){
 
 void readArgs(int argc, char* argv[]){
 	for(int i=1; i<argc; ++i){
-		handleConfigPair(argv[i]);
+		if(!wfctl_is_arg(argv[i])) // (handleConfigPair cuts it at the ':')
+			handleConfigPair(argv[i]);
 	}
+	// WiiFlow's mappings for this game, if it passed them
+	load_game_controls(argc, argv);
 }

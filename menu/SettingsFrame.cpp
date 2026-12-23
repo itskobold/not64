@@ -139,7 +139,7 @@ static char FRAME_STRINGS[46][23] =
 	  "Configure Buttons",
 	  "Save Configuration",
 	  "Auto Load Slot",
-	  "Default",
+	  "Last used",
 	//Strings for Audio tab [35]
 	  "Disable Audio",
 	  "Speed Limit",
@@ -394,7 +394,7 @@ void SettingsFrame::activateSubmenu(int submenu)
 			for (int i = 10; i < 12; i++)
 				FRAME_TEXTBOXES[i].textBox->setVisible(true);
 			FRAME_BUTTONS[2].button->setSelected(true);
-			if (loadButtonSlot == LOADBUTTON_DEFAULT)	strcpy(FRAME_STRINGS[34], "Default");
+			if (loadButtonSlot == LOADBUTTON_DEFAULT)	strcpy(FRAME_STRINGS[34], "Last used");
 			else										sprintf(FRAME_STRINGS[34], "Slot %d", loadButtonSlot+1);
 			for (int i = 29; i < 35; i++)
 			{
@@ -903,7 +903,7 @@ void Func_ToggleButtonLoad()
 {
 	loadButtonSlot = (loadButtonSlot + 1) % 5;
 	if (loadButtonSlot == LOADBUTTON_DEFAULT)
-		strcpy(FRAME_STRINGS[34], "Default");
+		strcpy(FRAME_STRINGS[34], "Last used");
 	else
 		sprintf(FRAME_STRINGS[34], "Slot %d", loadButtonSlot+1);
 }

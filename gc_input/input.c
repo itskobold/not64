@@ -30,6 +30,7 @@
 #include "Controller_#1.1.h"
 #include "PakIO.h"
 #include "controller.h"
+#include "wfctl.h"
 #include "../main/wii64config.h"
 #ifdef DOLPHIN_LOG
 #include "../main/dolphin_log.h"
@@ -554,20 +555,99 @@ static void pick_stick(BUTTONS* keys, const BUTTONS* other){
 	}
 }
 
+#if defined(WII) && !defined(NO_BT)
+unsigned int wfctl_mask_Classic_R_OR_ZR(void);
+
+// WiiFlow's mappings for this game (wfctl.h): for each controller it gave a scheme for, what each
+// N64 button is on. read_player reads such a controller through a copy of its mapping with these
+// buttons in; the mappings themselves, which are saved, stay as they are.
+static const char *const game_inputs[] = {
+	"a", "b", "z", "l", "r", "start", "c_up", "c_down", "c_left", "c_right",
+	"up", "down", "left", "right" };
+#define GAME_INPUTS (sizeof(game_inputs) / sizeof(game_inputs[0]))
+enum { GAME_CLASSIC, GAME_NUNCHUK, GAME_GC, GAME_TYPES };
+static struct {
+	int set;
+	button_t btn[GAME_INPUTS];
+} game_ctl[GAME_TYPES];
+
+static unsigned int game_mask(int type, int b){
+	if(b == WFB_NONE) return 0;
+	return type == GAME_CLASSIC ? wfctl_mask_Classic(b)
+	     : type == GAME_NUNCHUK ? wfctl_mask_WiimoteNunchuk(b)
+	                            : wfctl_mask_GC(b);
+}
+
+static void game_controls_add(void* ctx, int scheme, const char* input, const wfctl_buttons* btns){
+	int type = scheme == WFCTL_CLASSIC ? GAME_CLASSIC : scheme == WFCTL_NUNCHUK ? GAME_NUNCHUK
+	         : scheme == WFCTL_GAMECUBE ? GAME_GC : -1;
+	int i, k;
+	unsigned int m;
+	if(type < 0) return;
+	if(!game_ctl[type].set){
+		// a scheme is complete: what it leaves out has no button (a mask never all held)
+		game_ctl[type].set = 1;
+		for(k=0; k<(int)GAME_INPUTS; ++k){
+			game_ctl[type].btn[k].index = 0;
+			game_ctl[type].btn[k].mask = ~0;
+			game_ctl[type].btn[k].name = "WiiFlow";
+		}
+	}
+	i = wfctl_lookup(input, strlen(input), game_inputs, GAME_INPUTS);
+	if(i < 0) return;
+	if(btns->both && btns->b[1] != WFB_NONE){
+		unsigned int a = game_mask(type, btns->b[0]), b = game_mask(type, btns->b[1]);
+		m = (a && b) ? a | b : 0;
+	} else if(type == GAME_CLASSIC && btns->b[1] != WFB_NONE &&
+	          ((btns->b[0] == WFB_C_R && btns->b[1] == WFB_C_ZR) || (btns->b[0] == WFB_C_ZR && btns->b[1] == WFB_C_R)))
+		m = wfctl_mask_Classic_R_OR_ZR();
+	else // one button, or either of two: the first (a mask here is all held, never either)
+		m = game_mask(type, btns->b[0]);
+	game_ctl[type].btn[i].mask = m ? m : ~0;
+}
+
+void load_game_controls(int argc, char *argv[]){
+	wfctl_read(argc, argv, game_controls_add, NULL);
+}
+
+// The mapping to read a controller of this type with: base, or a copy (in tmp) with WiiFlow's
+// buttons in
+static controller_config_t* game_config(controller_t* type, controller_config_t* base, controller_config_t* tmp){
+	int t = type == &controller_Classic ? GAME_CLASSIC : type == &controller_WiimoteNunchuk ? GAME_NUNCHUK
+	      : type == &controller_GC ? GAME_GC : -1;
+	button_t* b;
+	if(t < 0 || !game_ctl[t].set || !base) return base;
+	b = game_ctl[t].btn;
+	*tmp = *base;
+	tmp->A = &b[0];   tmp->B = &b[1];   tmp->Z = &b[2];   tmp->L = &b[3];   tmp->R = &b[4];
+	tmp->START = &b[5];
+	tmp->CU = &b[6];  tmp->CD = &b[7];  tmp->CL = &b[8];  tmp->CR = &b[9];
+	tmp->DU = &b[10]; tmp->DD = &b[11]; tmp->DL = &b[12]; tmp->DR = &b[13];
+	return tmp;
+}
+#else
+void load_game_controls(int argc, char *argv[]){ }
+static controller_config_t* game_config(controller_t* type, controller_config_t* base, controller_config_t* tmp){
+	return base;
+}
+#endif
+
 // Player Control's input: its controller's, and its companion GameCube
 // pad's on top. Returns nonzero when either asks to leave the game.
 int read_player(int Control, BUTTONS* keys){
 	int stop_requested = 0;
 	int gc = gc_companion(Control);
 
+	controller_config_t game;
 	memset(keys, 0, sizeof(BUTTONS));
 	if(virtualControllers[Control].inUse && virtualControllers[Control].control)
 		stop_requested |= virtualControllers[Control].control->GetKeys(
-			virtualControllers[Control].number, keys, virtualControllers[Control].config);
+			virtualControllers[Control].number, keys,
+			game_config(virtualControllers[Control].control, virtualControllers[Control].config, &game));
 
 	if(gc >= 0){
 		BUTTONS pad;
-		stop_requested |= controller_GC.GetKeys(gc, &pad, &controller_GC.config[Control]);
+		stop_requested |= controller_GC.GetKeys(gc, &pad, game_config(&controller_GC, &controller_GC.config[Control], &game));
 		BUTTONS sticks = *keys;
 		pick_stick(&sticks, &pad);
 		keys->Value |= pad.Value;      // pressed is 1
@@ -603,8 +683,10 @@ void check_menu_buttons(void){
 	}
 }
 
-int load_configurations(FILE* f, controller_t* controller){
-	int i,j;
+// Reads the four mappings save_mappings() wrote into out; 0 (out untouched) if the
+// file is short, for another controller or another version
+static int read_mappings(FILE* f, controller_t* controller, controller_config_t* out){
+	int i;
 	char magic[4] = { 
 		'W', 64, controller->identifier, CONTROLLER_CONFIG_VERSION
 	};
@@ -666,7 +748,14 @@ int load_configurations(FILE* f, controller_t* controller){
 
 	if(!ok)
 		return 0;
-	memcpy(controller->config_slot, slots, sizeof(slots));
+	memcpy(out, slots, sizeof(slots));
+	return 1;
+}
+
+int load_configurations(FILE* f, controller_t* controller){
+	int j;
+	if(!read_mappings(f, controller, controller->config_slot))
+		return 0;
 
 	if (loadButtonSlot != LOADBUTTON_DEFAULT)
 		for(j=0; j<4; ++j)
@@ -677,7 +766,7 @@ int load_configurations(FILE* f, controller_t* controller){
 	return 1;
 }
 
-void save_configurations(FILE* f, controller_t* controller){
+static void save_mappings(FILE* f, controller_t* controller, controller_config_t* slots){
 	int i;
 	char magic[4] = { 
 		'W', 64, controller->identifier, CONTROLLER_CONFIG_VERSION
@@ -685,26 +774,57 @@ void save_configurations(FILE* f, controller_t* controller){
 	fwrite(magic, 1, 4, f);
 	
 	for(i=0; i<4; ++i){
-		fwrite(&controller->config_slot[i].DL->index, 4, 1, f);
-		fwrite(&controller->config_slot[i].DR->index, 4, 1, f);
-		fwrite(&controller->config_slot[i].DU->index, 4, 1, f);
-		fwrite(&controller->config_slot[i].DD->index, 4, 1, f);
+		fwrite(&slots[i].DL->index, 4, 1, f);
+		fwrite(&slots[i].DR->index, 4, 1, f);
+		fwrite(&slots[i].DU->index, 4, 1, f);
+		fwrite(&slots[i].DD->index, 4, 1, f);
 		
-		fwrite(&controller->config_slot[i].A->index, 4, 1, f);
-		fwrite(&controller->config_slot[i].B->index, 4, 1, f);
-		fwrite(&controller->config_slot[i].START->index, 4, 1, f);
+		fwrite(&slots[i].A->index, 4, 1, f);
+		fwrite(&slots[i].B->index, 4, 1, f);
+		fwrite(&slots[i].START->index, 4, 1, f);
 		
-		fwrite(&controller->config_slot[i].L->index, 4, 1, f);
-		fwrite(&controller->config_slot[i].R->index, 4, 1, f);
-		fwrite(&controller->config_slot[i].Z->index, 4, 1, f);
+		fwrite(&slots[i].L->index, 4, 1, f);
+		fwrite(&slots[i].R->index, 4, 1, f);
+		fwrite(&slots[i].Z->index, 4, 1, f);
 		
-		fwrite(&controller->config_slot[i].CL->index, 4, 1, f);
-		fwrite(&controller->config_slot[i].CR->index, 4, 1, f);
-		fwrite(&controller->config_slot[i].CU->index, 4, 1, f);
-		fwrite(&controller->config_slot[i].CD->index, 4, 1, f);
+		fwrite(&slots[i].CL->index, 4, 1, f);
+		fwrite(&slots[i].CR->index, 4, 1, f);
+		fwrite(&slots[i].CU->index, 4, 1, f);
+		fwrite(&slots[i].CD->index, 4, 1, f);
 		
-		fwrite(&controller->config_slot[i].analog->index, 4, 1, f);
-		fwrite(&controller->config_slot[i].exit->index, 4, 1, f);
-		fwrite(&controller->config_slot[i].inverted, 4, 1, f);
+		fwrite(&slots[i].analog->index, 4, 1, f);
+		fwrite(&slots[i].exit->index, 4, 1, f);
+		fwrite(&slots[i].inverted, 4, 1, f);
 	}
+}
+
+void save_configurations(FILE* f, controller_t* controller){
+	save_mappings(f, controller, controller->config_slot);
+}
+
+// The mappings in use, kept between starts (Load Button Slot "Last used"): every
+// controller type's four, one after another, in controller_ts order
+static const char* controls_in_use_path = "sd:/not64/controls.cfg";
+
+void load_controls_in_use(const char* path){
+	int i;
+	controls_in_use_path = path;
+	FILE* f = fopen(path, "rb");
+	if(!f) return;
+	for(i=0; i<num_controller_t; ++i){
+		controller_config_t in_use[4];
+		if(!read_mappings(f, controller_ts[i], in_use))
+			break; // the rest keep their defaults
+		memcpy(controller_ts[i]->config, in_use, sizeof(in_use));
+	}
+	fclose(f);
+}
+
+void save_controls_in_use(void){
+	int i;
+	FILE* f = fopen(controls_in_use_path, "wb");
+	if(!f) return;
+	for(i=0; i<num_controller_t; ++i)
+		save_mappings(f, controller_ts[i], controller_ts[i]->config);
+	fclose(f);
 }

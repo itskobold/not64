@@ -27,6 +27,7 @@
 #include <math.h>
 #include <wiiuse/wpad.h>
 #include "controller.h"
+#include "wfctl.h"
 
 enum { STICK_X, STICK_Y };
 static float getStickValue(joystick_t* j, int axis, float maxAbsValue){
@@ -89,10 +90,9 @@ static button_t analog_sources_wm[] = {
 	{ 4, NO_ANALOG,          "None" },
 };
 
+// The menu opens only with Home (PS on a DS4): no other combo to pick
 static button_t menu_combos[] = {
-	{ 0, WPAD_BUTTON_1|WPAD_BUTTON_2, "1+2" },
-	{ 1, WPAD_BUTTON_PLUS|WPAD_BUTTON_MINUS, "+&-" },
-	{ 2, WPAD_BUTTON_HOME, "Home" },
+	{ 0, WPAD_BUTTON_HOME, "Home" },
 };
 
 static int _GetKeys(int Control, BUTTONS * Keys, controller_config_t* config,
@@ -187,7 +187,7 @@ static int _GetKeys(int Control, BUTTONS * Keys, controller_config_t* config,
 	// Return whether the exit button(s) are pressed. Home (the PS button of a
 	// DS4 under fakemote) always opens the menu.
 	if(wpad->btns_h & WPAD_BUTTON_HOME) return 1;
-	return isHeld(config->exit);
+	return 0;
 }
 
 static int checkType(int Control, int type){
@@ -312,7 +312,7 @@ controller_t controller_Wiimote =
 	    .CR       = &buttons[4],  // D Down
 	    .CD       = &buttons[2],  // D Left
 	    .analog   = &analog_sources_wm[0],
-	    .exit     = &menu_combos[0],
+	    .exit     = &menu_combos[0], // Home
 	    .inverted = 0
 	  }
 	};
@@ -338,17 +338,17 @@ controller_t controller_WiimoteNunchuk =
 	    .DR       = &buttons[0],  // None
 	    .DD       = &buttons[0],  // None
 	    .Z        = &buttons[13], // Z
-	    .L        = &buttons[12], // C
-	    .R        = &buttons[6],  // B
+	    .L        = &buttons[10], // 1
+	    .R        = &buttons[12], // C
 	    .A        = &buttons[5],  // A
-	    .B        = &buttons[7],  // +
-	    .START    = &buttons[8],  // - (Home opens the menu)
+	    .B        = &buttons[6],  // B
+	    .START    = &buttons[7],  // + (Home opens the menu)
 	    .CU       = &buttons[1], // D Up
 	    .CL       = &buttons[2], // D Left
 	    .CR       = &buttons[3], // D Right
 	    .CD       = &buttons[4], // D Down
 	    .analog   = &analog_sources_wmn[0],
-	    .exit     = &menu_combos[0],
+	    .exit     = &menu_combos[0], // Home
 	    .inverted = 0
 	  }
 	 };
@@ -365,4 +365,13 @@ static void refreshAvailableWMN(void){
 	for(i=0; i<4; ++i){
 		availableWMN(i);
 	}
+}
+
+unsigned int wfctl_mask_WiimoteNunchuk(int b){
+	static const unsigned int mask[] = { // W_A .. N_Z, the Remote upright
+		WPAD_BUTTON_A, WPAD_BUTTON_B, WPAD_BUTTON_1, WPAD_BUTTON_2, WPAD_BUTTON_PLUS, WPAD_BUTTON_MINUS,
+		WPAD_BUTTON_HOME, WPAD_BUTTON_UP, WPAD_BUTTON_DOWN, WPAD_BUTTON_LEFT, WPAD_BUTTON_RIGHT,
+		WPAD_NUNCHUK_BUTTON_C, WPAD_NUNCHUK_BUTTON_Z,
+	};
+	return (b >= WFB_W_A && b <= WFB_N_Z) ? mask[b - WFB_W_A] : 0;
 }

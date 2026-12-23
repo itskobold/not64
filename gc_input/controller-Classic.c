@@ -27,6 +27,7 @@
 #include <math.h>
 #include <wiiuse/wpad.h>
 #include "controller.h"
+#include "wfctl.h"
 
 enum { STICK_X, STICK_Y };
 static float getStickValue(joystick_t* j, int axis, float maxAbsValue){
@@ -53,9 +54,10 @@ enum {
 	RSTICK_R = 0x20 << 24,
 	RSTICK_U = 0x40 << 24,
 	RSTICK_D = 0x80 << 24,
+	R_OR_ZR  = 0x01 << 16, // R or ZR: N64 R on either
 };
 
-#define NUM_CLASSIC_BUTTONS 24
+#define NUM_CLASSIC_BUTTONS 25
 static button_t buttons[] = {
 	{  0, ~0,                         "None" },
 	{  1, CLASSIC_CTRL_BUTTON_UP,     "D-Up" },
@@ -81,6 +83,7 @@ static button_t buttons[] = {
 	{ 21, LSTICK_L,                   "LS-Left" },
 	{ 22, LSTICK_R,                   "LS-Right" },
 	{ 23, LSTICK_D,                   "LS-Down" },
+	{ 24, R_OR_ZR,                    "R/ZR" },
 };
 
 static button_t analog_sources[] = {
@@ -89,10 +92,9 @@ static button_t analog_sources[] = {
 	{ 2, BUTTON_AS_ANALOG, "D-Pad" },
 };
 
+// The menu opens only with Home (PS on a DS4): no other combo to pick
 static button_t menu_combos[] = {
-	{ 0, CLASSIC_CTRL_BUTTON_X|CLASSIC_CTRL_BUTTON_Y, "X+Y" },
-	{ 1, CLASSIC_CTRL_BUTTON_PLUS|CLASSIC_CTRL_BUTTON_MINUS, "+&-" },
-	{ 2, CLASSIC_CTRL_BUTTON_HOME, "Home" },
+	{ 0, CLASSIC_CTRL_BUTTON_HOME, "Home" },
 };
 
 static int checkType(int Control, int type){
@@ -136,6 +138,8 @@ static unsigned int getButtonsCC(classic_ctrl_t* controller)
 	if(substickX >  .5) b |= RSTICK_R;
 	if(substickY >  .5) b |= RSTICK_U;
 	if(substickY < -.5) b |= RSTICK_D;
+
+	if(b & (CLASSIC_CTRL_BUTTON_FULL_R|CLASSIC_CTRL_BUTTON_ZR)) b |= R_OR_ZR;
 
 	return b;
 }
@@ -207,7 +211,7 @@ static int GetKeysCC(int Control, BUTTONS * Keys, controller_config_t* config)
 	// DS4 under fakemote) always opens the menu, on the Classic Controller
 	// or on the Wii Remote it's plugged into.
 	if((b & CLASSIC_CTRL_BUTTON_HOME) || (wpad->btns_h & WPAD_BUTTON_HOME)) return 1;
-	return isHeld(config->exit);
+	return 0;
 }
 
 static void pause(int Control){
@@ -253,18 +257,18 @@ controller_t controller_Classic =
 	    .DL       = &buttons[2],  // D-Pad Left
 	    .DR       = &buttons[3],  // D-Pad Right
 	    .DD       = &buttons[4],  // D-Pad Down
-	    .Z        = &buttons[5],  // Left Trigger
-	    .L        = &buttons[8],  // Right Z
-	    .R        = &buttons[6],  // Right Trigger
-	    .A        = &buttons[9],  // A
-	    .B        = &buttons[10], // B
+	    .Z        = &buttons[7],  // ZL
+	    .L        = &buttons[5],  // Left Trigger
+	    .R        = &buttons[24], // Right Trigger or ZR
+	    .A        = &buttons[10], // b (by position, as on the N64)
+	    .B        = &buttons[12], // y
 	    .START    = &buttons[13], // +
 	    .CU       = &buttons[16], // Right Stick Up
 	    .CL       = &buttons[17], // Right Stick Left
 	    .CR       = &buttons[18], // Right Stick Right
 	    .CD       = &buttons[19], // Right Stick Down
 	    .analog   = &analog_sources[0],
-	    .exit     = &menu_combos[2],
+	    .exit     = &menu_combos[0], // Home
 	    .inverted = 0,
 	  }
 	 };
@@ -274,4 +278,20 @@ static void refreshAvailableCC(void){
 	for(i=0; i<4; ++i){
 		availableCC(i);
 	}
+}
+
+unsigned int wfctl_mask_Classic(int b){
+	static const unsigned int mask[] = { // C_A .. C_RS_RIGHT
+		CLASSIC_CTRL_BUTTON_A, CLASSIC_CTRL_BUTTON_B, CLASSIC_CTRL_BUTTON_X, CLASSIC_CTRL_BUTTON_Y,
+		CLASSIC_CTRL_BUTTON_FULL_L, CLASSIC_CTRL_BUTTON_FULL_R, CLASSIC_CTRL_BUTTON_ZL, CLASSIC_CTRL_BUTTON_ZR,
+		CLASSIC_CTRL_BUTTON_PLUS, CLASSIC_CTRL_BUTTON_MINUS, CLASSIC_CTRL_BUTTON_HOME,
+		CLASSIC_CTRL_BUTTON_UP, CLASSIC_CTRL_BUTTON_DOWN, CLASSIC_CTRL_BUTTON_LEFT, CLASSIC_CTRL_BUTTON_RIGHT,
+		RSTICK_U, RSTICK_D, RSTICK_L, RSTICK_R,
+	};
+	return (b >= WFB_C_A && b <= WFB_C_RS_RIGHT) ? mask[b - WFB_C_A] : 0;
+}
+
+// R or ZR (the N64 R's default), as one button
+unsigned int wfctl_mask_Classic_R_OR_ZR(void){
+	return R_OR_ZR;
 }
