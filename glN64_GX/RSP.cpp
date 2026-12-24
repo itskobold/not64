@@ -350,13 +350,17 @@ void RSP_ProcessDList()
 #endif // __GX__
 
 #ifdef __GX__
-	// Save the frame as soon as it is drawn, which also copies it to RDRAM:
-	//   the CPU may read it before the next VI or color image change
-	if (OGL.frameBufferTextures && gDP.colorImage.changed &&
-		(gDP.colorImage.address != gDP.depthImageAddress))
+	// Save the frame as soon as it is drawn, then flush any pending RDRAM
+	//   readback once per display list before the N64 CPU resumes
+	if (OGL.frameBufferTextures)
 	{
-		FrameBuffer_SaveBuffer( gDP.colorImage.address, gDP.colorImage.size, gDP.colorImage.width, gDP.colorImage.height );
-		gDP.colorImage.changed = FALSE;
+		if (gDP.colorImage.changed &&
+			(gDP.colorImage.address != gDP.depthImageAddress))
+		{
+			FrameBuffer_SaveBuffer( gDP.colorImage.address, gDP.colorImage.size, gDP.colorImage.width, gDP.colorImage.height );
+			gDP.colorImage.changed = FALSE;
+		}
+		FrameBuffer_FlushRDRAMCopy();
 	}
 #endif // __GX__
 

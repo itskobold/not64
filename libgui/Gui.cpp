@@ -114,6 +114,10 @@ void Gui::draw()
 		
 		if(fade == 255)
 		{
+#ifdef WII
+			GX_AbortFrame();
+			GX_Flush();
+#endif
 			VIDEO_SetBlack(true);
 			VIDEO_Flush();
 		 	VIDEO_WaitVSync();
@@ -122,11 +126,12 @@ void Gui::draw()
 			else			//Return to Loader
 			{
 #ifdef WII
-				VM_Deinit();
 				AESND_Pause(true);
+				// Disconnect Wii Remotes (and fakemote DS4s) while ISFS & USB are still active
+				WPAD_Shutdown();
+				VM_Deinit();
 				fileBrowser_libfat_shutdown();
 				ISFS_Deinitialize();
-				WPAD_Shutdown();
 				if (*(volatile unsigned int*)0x80001804 == 0x53545542 &&
 				    *(volatile unsigned int*)0x80001808 == 0x48415858)
 				{

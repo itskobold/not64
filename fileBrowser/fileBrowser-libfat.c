@@ -514,6 +514,5 @@ void fileBrowser_libfat_shutdown(void){
   if(fatMounted) { fatUnmount("fat:"); fatMounted = 0; }
   frontsd->shutdown();
   USBStorage_Deinitialize();
-  USB_Deinitialize();
 #endif
 }

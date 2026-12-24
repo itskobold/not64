@@ -17,6 +17,10 @@
 #include "wii_vm.h"
 
 #include <stdio.h>
+#include <string.h>
+
+// Read-ahead window (in 4KB pages) for sequential NAND pagefile reads
+#define VM_RA_PAGES      8
 
 // maximum virtual memory size
 #define MAX_VM_SIZE      (256*1024*1024)
@@ -63,8 +67,8 @@ typedef struct
 {
 	// data must be fetched when paging in?
 	u16 committed  :  1;
-	// physical page index for this virtual page
-	u16 p_map_index: 12;
+	// physical page index for this virtual page (pmap_max == 4096 needs 13+ bits)
+	u16 p_map_index: 15;
 } vm_map;
 
 typedef union
@@ -93,6 +97,8 @@ typedef u8 vm_page[PAGE_SIZE];
 static p_map phys_map[4096];
 static vm_map virt_map[65536];
 static u16 pmap_max, pmap_head;
+static u32 vm_pages_max;
+static vm_page* vm_ra_buf = NULL;
 
 static PTE* HTABORG;
 static vm_page* VM_Base;
@@ -310,6 +316,11 @@ static void vm_init_cleanup(void)
 		LWP_MutexDestroy(vm_mutex);
 		vm_mutex = LWP_MUTEX_NULL;
 	}
+	if (vm_ra_buf)
+	{
+		free(vm_ra_buf);
+		vm_ra_buf = NULL;
+	}
 }
 
 // Page I/O with retries; returns nonzero on success
@@ -360,6 +371,7 @@ void* VM_Init(size_t VMSize, size_t MEMSize)
 	VMSize = (VMSize+PAGE_SIZE-1)&PAGE_MASK;
 	MEMSize = (MEMSize+PAGE_SIZE-1)&PAGE_MASK;
 	VM_Base = (vm_page*)(0x80000000 - VMSize);
+	vm_pages_max = VMSize / PAGE_SIZE;
 	pmap_max = MEMSize / PAGE_SIZE;
 
 //	printf("VMSize %08x MEMSize %08x VM_Base %p pmap_max %u\n", VMSize, MEMSize, VM_Base, pmap_max);
@@ -375,6 +387,8 @@ void* VM_Init(size_t VMSize, size_t MEMSize)
 		errno = ENOLCK;
 		return NULL;
 	}
+
+	vm_ra_buf = (vm_page*)memalign(32, VM_RA_PAGES * PAGE_SIZE);
 
 	ISFS_Initialize();
 
@@ -526,6 +540,11 @@ void VM_Deinit(void)
 		ISFS_Close(pagefile_fd);
 		pagefile_fd = -1;
 	}
+	if (vm_ra_buf)
+	{
+		free(vm_ra_buf);
+		vm_ra_buf = NULL;
+	}
 }
 
 void VM_InvalidateAll(void)
@@ -605,6 +624,14 @@ int vm_dsi_handler(u32 dsisr, u32 dar)
 		from_oldest = 1;
 	}
 
+	// Mark the evicted virtual page as no longer mapped in RAM (whether clean or dirty)
+	if (phys_map[phys_index].valid)
+	{
+		u16 old_v = phys_map[phys_index].page_index;
+		if (virt_map[old_v].p_map_index == phys_index)
+			virt_map[old_v].p_map_index = pmap_max;
+	}
+
 	// purge phys_index if it's dirty
 	if (phys_map[phys_index].dirty)
 	{
@@ -660,9 +687,38 @@ int vm_dsi_handler(u32 dsisr, u32 dar)
 	}
 
 	// fetch virtual_index if it has been previously committed
+	u32 ra_count = 0;
 	if (virt_map[virt_index].committed)
 	{
-		if (!vm_page_read(virt_index*PAGE_SIZE, MEM_Base+phys_index, PAGE_SIZE))
+		// Batch up to VM_RA_PAGES consecutive committed, unmapped pages in one
+		//   ISFS_Read to amortize NAND seek/IPC latency during sequential DMA.
+		if (vm_ra_buf)
+		{
+			ra_count = 1;
+			while (ra_count < VM_RA_PAGES &&
+			       (u32)virt_index + ra_count < vm_pages_max &&
+			       virt_map[virt_index + ra_count].committed &&
+			       virt_map[virt_index + ra_count].p_map_index >= pmap_max)
+			{
+				ra_count++;
+			}
+		}
+
+		if (ra_count > 1)
+		{
+			if (!vm_page_read(virt_index*PAGE_SIZE, vm_ra_buf, ra_count*PAGE_SIZE))
+			{
+				DCZeroRange(MEM_Base+phys_index, PAGE_SIZE);
+				vm_io_error = 1;
+				stop = 1;
+				ra_count = 0;
+			}
+			else
+			{
+				memcpy(MEM_Base+phys_index, vm_ra_buf, PAGE_SIZE);
+			}
+		}
+		else if (!vm_page_read(virt_index*PAGE_SIZE, MEM_Base+phys_index, PAGE_SIZE))
 		{
 			// Don't map the previous page's data in its place
 			DCZeroRange(MEM_Base+phys_index, PAGE_SIZE);
@@ -691,6 +747,47 @@ int vm_dsi_handler(u32 dsisr, u32 dar)
 		virt_map[virt_index].p_map_index = phys_index;
 		phys_map[phys_index].page_index = virt_index;
 		phys_map[phys_index].pte_index = pte - HTABORG;
+	}
+
+	// Map any prefetched read-ahead pages into RAM now
+	for (u32 r = 1; r < ra_count; r++)
+	{
+		u16 rv = virt_index + r;
+		u16 rp = pmap_max;
+		if (!pteg_has_room(rv))
+			rp = locate_in_pteg(rv);
+		if (rp >= pmap_max)
+			rp = locate_oldest();
+
+		if (phys_map[rp].valid)
+		{
+			u16 old_v = phys_map[rp].page_index;
+			if (virt_map[old_v].p_map_index == rp)
+				virt_map[old_v].p_map_index = pmap_max;
+		}
+		if (phys_map[rp].dirty)
+		{
+			u16 fv = phys_map[rp].page_index;
+			virt_map[fv].committed = 1;
+			phys_map[rp].dirty = 0;
+			if (!vm_page_write(fv*PAGE_SIZE, MEM_Base+rp, PAGE_SIZE))
+			{
+				vm_io_error = 1;
+				stop = 1;
+				break;
+			}
+		}
+
+		memcpy(MEM_Base+rp, vm_ra_buf + r, PAGE_SIZE);
+		PTE* rpte = insert_pte(rv, MEM_VIRTUAL_TO_PHYSICAL(MEM_Base+rp), 0, 0b10);
+		if (!rpte)
+		{
+			phys_map[rp].valid = 0;
+			break;
+		}
+		virt_map[rv].p_map_index = rp;
+		phys_map[rp].page_index = rv;
+		phys_map[rp].pte_index = rpte - HTABORG;
 	}
 
 	LWP_MutexUnlock(vm_mutex);

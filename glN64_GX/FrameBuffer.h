@@ -49,6 +49,7 @@ void FrameBuffer_ActivateBufferTexture( s16 t, FrameBuffer *buffer );
 void FrameBuffer_RemoveBottom();
 void FrameBuffer_MoveToTop( FrameBuffer *newtop );
 void FrameBuffer_IncrementVIcount();
+void FrameBuffer_FlushRDRAMCopy();
 #endif //__GX__
 
 #endif

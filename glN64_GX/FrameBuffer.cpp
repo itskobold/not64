@@ -38,6 +38,7 @@ extern GXRModeObj *vmode, *rmode;
 
 #ifdef __GX__
 extern heap_cntrl* GXtexCache;
+static FrameBuffer *pendingCopyToRDRAM = NULL;
 #endif //__GX__
 
 void FrameBuffer_Init()
@@ -46,6 +47,9 @@ void FrameBuffer_Init()
 	frameBuffer.top = NULL;
 	frameBuffer.bottom = NULL;
 	frameBuffer.numBuffers = 0;
+#ifdef __GX__
+	pendingCopyToRDRAM = NULL;
+#endif
 }
 
 // A saved framebuffer is tagged by writing its own address into its first
@@ -77,6 +81,8 @@ void FrameBuffer_RemoveBottom()
 		frameBuffer.top = NULL;
 
 #ifdef __GX__
+	if (pendingCopyToRDRAM == frameBuffer.bottom)
+		pendingCopyToRDRAM = NULL;
 	if (gDP.loadTile->frameBuffer == frameBuffer.bottom)
 		gDP.loadTile->frameBuffer = NULL;
 #endif //__GX__
@@ -123,6 +129,8 @@ void FrameBuffer_Remove( FrameBuffer *buffer )
 		TextureCache_Remove( buffer->texture );
 
 #ifdef __GX__
+	if (pendingCopyToRDRAM == buffer)
+		pendingCopyToRDRAM = NULL;
 	if (gDP.loadTile->frameBuffer == buffer)
 		gDP.loadTile->frameBuffer = NULL;
 #endif //__GX__
@@ -247,40 +255,97 @@ static void FrameBuffer_CopyToRDRAM( FrameBuffer *buffer )
 	const u32 stepY = (u32)((float)texture->height / (float)height * 65536.0f);
 	const u32 maxX = texture->width - 1, maxY = texture->height - 1;
 
-	u8 *dst = &RDRAM[buffer->startAddress];
-	u32 sy = stepY >> 1;
-	for (u32 y = 0; y < height; y++, sy += stepY)
+	// Precompute per-column byte offset inside a tile row once
+	u32 xOffStack[1024];
+	u32 *xOff = (width <= 1024) ? xOffStack : (u32*)malloc(width * sizeof(u32));
+	if (!xOff)
+		return;
 	{
-		u32 ty = sy >> 16;
-		if (ty > maxY) ty = maxY;
-		const u8 *row = src + (ty >> 2) * tileRowBytes + ((ty & 3) << 2) * 2;
 		u32 sx = stepX >> 1;
 		for (u32 x = 0; x < width; x++, sx += stepX)
 		{
 			u32 tx = sx >> 16;
 			if (tx > maxX) tx = maxX;
-			const u8 *texel = row + (tx >> 2) * tileBytes + (tx & 3) * 2;
-			u32 r, g, b;
-			if (rgba8)
-			{
-				r = texel[1];
-				g = texel[32];
-				b = texel[33];
-			}
-			else
-			{
-				u32 c = (texel[0] << 8) | texel[1];		// RGB565
-				r = (c >> 8) & 0xF8;
-				g = (c >> 3) & 0xFC;
-				b = (c << 3) & 0xF8;
-			}
-			if (bpp == 2)
-				((u16*) dst)[x] = ((r >> 3) << 11) | ((g >> 3) << 6) | ((b >> 3) << 1) | 1;
-			else
-				((u32*) dst)[x] = (r << 24) | (g << 16) | (b << 8) | 0xFF;
+			xOff[x] = (tx >> 2) * tileBytes + (tx & 3) * 2;
 		}
-		dst += width * bpp;
 	}
+
+	u8 *dst = &RDRAM[buffer->startAddress];
+	u32 sy = stepY >> 1;
+	if (!rgba8 && bpp == 2)
+	{
+		// Fast path: GX_TF_RGB565 (R5 G6 B5) -> N64 RGBA5551 (R5 G5 B5 1)
+		for (u32 y = 0; y < height; y++, sy += stepY)
+		{
+			u32 ty = sy >> 16;
+			if (ty > maxY) ty = maxY;
+			const u8 *row = src + (ty >> 2) * tileRowBytes + ((ty & 3) << 3);
+			u16 *out = (u16*) dst;
+			for (u32 x = 0; x < width; x++)
+			{
+				u32 c = *(const u16*)(row + xOff[x]);
+				out[x] = (u16)((c & 0xFFC0) | ((c & 0x001F) << 1) | 1);
+			}
+			dst += width * 2;
+		}
+	}
+	else
+	{
+		for (u32 y = 0; y < height; y++, sy += stepY)
+		{
+			u32 ty = sy >> 16;
+			if (ty > maxY) ty = maxY;
+			const u8 *row = src + (ty >> 2) * tileRowBytes + ((ty & 3) << 3);
+			for (u32 x = 0; x < width; x++)
+			{
+				const u8 *texel = row + xOff[x];
+				u32 r, g, b;
+				if (rgba8)
+				{
+					r = texel[1];
+					g = texel[32];
+					b = texel[33];
+				}
+				else
+				{
+					u32 c = *(const u16*)texel;		// RGB565
+					r = (c >> 8) & 0xF8;
+					g = (c >> 3) & 0xFC;
+					b = (c << 3) & 0xF8;
+				}
+				if (bpp == 2)
+					((u16*) dst)[x] = ((r >> 3) << 11) | ((g >> 3) << 6) | ((b >> 3) << 1) | 1;
+				else
+					((u32*) dst)[x] = (r << 24) | (g << 16) | (b << 8) | 0xFF;
+			}
+			dst += width * bpp;
+		}
+	}
+	if (xOff != xOffStack)
+		free(xOff);
+}
+
+// Mark a saved color buffer for RDRAM readback once the current display list finishes
+static void FrameBuffer_QueueRDRAMCopy( FrameBuffer *buffer )
+{
+	if (buffer->height >= 2 &&
+		(gDP.colorImage.format == G_IM_FMT_RGBA) &&
+		(buffer->startAddress != gDP.depthImageAddress) &&
+		(DepthBuffer_FindBuffer( buffer->startAddress ) == NULL))
+	{
+		pendingCopyToRDRAM = buffer;
+	}
+}
+
+void FrameBuffer_FlushRDRAMCopy()
+{
+	FrameBuffer *buffer = pendingCopyToRDRAM;
+	if (!buffer)
+		return;
+	pendingCopyToRDRAM = NULL;
+	FrameBuffer_CopyToRDRAM( buffer );
+	// Re-stamp the marker after CopyToRDRAM overwrites the first word
+	FrameBuffer_SetMarker( buffer );
 }
 #endif // __GX__
 
@@ -322,7 +387,7 @@ void FrameBuffer_SaveBuffer( u32 address, u16 size, u16 width, u16 height )
 			if (current->texture->GXtexture) GX_CopyTex(current->texture->GXtexture, GX_FALSE);
 			GX_PixModeSync();
 			GX_SetCopyFilter(rmode->aa, rmode->sample_pattern, GX_TRUE, rmode->vfilter);
-			FrameBuffer_CopyToRDRAM( current );
+			FrameBuffer_QueueRDRAMCopy( current );
 #endif // __GX__
 
 			// After the copy to RDRAM, which would overwrite the marker
@@ -410,8 +475,18 @@ void FrameBuffer_SaveBuffer( u32 address, u16 size, u16 width, u16 height )
 		current->texture->GXrealHeight = current->texture->realHeight;*/
 
 #ifdef HW_RVL
-	current->texture->textureBytes = (current->texture->GXrealWidth * current->texture->GXrealHeight) * 4;
-	current->texture->GXtexfmt = GX_TF_RGBA8;
+	if (size == G_IM_SIZ_32b)
+	{
+		current->texture->textureBytes = (current->texture->GXrealWidth * current->texture->GXrealHeight) * 4;
+		current->texture->GXtexfmt = GX_TF_RGBA8;
+	}
+	else
+	{
+		// 16-bit N64 color buffers are RGBA5551: RGB565 preserves full 5-bit color
+		// precision at half the EFB copy bandwidth, cache footprint, and RDRAM copy cost
+		current->texture->textureBytes = (current->texture->GXrealWidth * current->texture->GXrealHeight) * 2;
+		current->texture->GXtexfmt = GX_TF_RGB565;
+	}
 #else //HW_RVL
 	current->texture->textureBytes = (current->texture->GXrealWidth * current->texture->GXrealHeight) * 2;
 	current->texture->GXtexfmt = GX_TF_RGB565;
@@ -434,7 +509,7 @@ void FrameBuffer_SaveBuffer( u32 address, u16 size, u16 width, u16 height )
 	if (current->texture->GXtexture) GX_CopyTex(current->texture->GXtexture, GX_FALSE);
 	GX_PixModeSync();
 	GX_SetCopyFilter(rmode->aa, rmode->sample_pattern, GX_TRUE, rmode->vfilter);
-	FrameBuffer_CopyToRDRAM( current );
+	FrameBuffer_QueueRDRAMCopy( current );
 #endif // __GX__
 
 	FrameBuffer_SetMarker( current );
