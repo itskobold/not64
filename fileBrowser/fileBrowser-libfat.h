@@ -31,6 +31,7 @@ extern fileBrowser_file topLevel_libfat_Default;  //GC SD Slots & Wii Front SD S
 extern fileBrowser_file topLevel_libfat;          //Wii only, USB
 extern fileBrowser_file saveDir_libfat_Default;   //GC SD Slots & Wii Front SD Slot
 extern fileBrowser_file saveDir_libfat;           //Wii only, USB
+void fileBrowser_libfat_setSavesRoot(const char* root); //the folder of the user who is playing
 
 int fileBrowser_libfat_readDir(fileBrowser_file*, fileBrowser_file**);
 int fileBrowser_libfat_readFile(fileBrowser_file*, void*, unsigned int);
