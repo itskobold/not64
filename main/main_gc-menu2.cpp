@@ -857,6 +857,4 @@ void readArgs(int argc, char* argv[]){
 		if(!wfctl_is_arg(argv[i])) // (handleConfigPair cuts it at the ':')
 			handleConfigPair(argv[i]);
 	}
-	// WiiFlow's mappings for this game, if it passed them
-	load_game_controls(argc, argv);
 }

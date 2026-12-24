@@ -140,14 +140,6 @@ int load_configurations(FILE*, controller_t*);
 // "Last used", written when the button mapping screen is left
 void load_controls_in_use(const char* path);
 void save_controls_in_use(void);
-
-// A game's mappings from WiiFlow (wfctl.h), for this session (input.c): read_player reads the
-// controllers WiiFlow gave a scheme for through it, and their saved mappings stay as they are
-void load_game_controls(int argc, char *argv[]);
-// A WiiFlow button (WFB_*) as that controller's GetKeys sees it; 0 if it can't see it
-unsigned int wfctl_mask_Classic(int b);
-unsigned int wfctl_mask_WiimoteNunchuk(int b);
-unsigned int wfctl_mask_GC(int b);
 void save_configurations(FILE*, controller_t*);
 
 #endif
