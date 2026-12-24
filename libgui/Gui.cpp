@@ -32,7 +32,9 @@
 extern "C" {
 #include "../gc_input/controller.h"
 #ifdef WII
-#include <di/di.h>
+#include <aesndlib.h>
+#include <wiiuse/wpad.h>
+#include "../main/wii_vm.h"
 #endif 
 }
 
@@ -115,7 +117,20 @@ void Gui::draw()
 			if(shutdown==1)	//Power off System
 				SYS_ResetSystem(SYS_POWEROFF, 0, 0);
 			else			//Return to Loader
+			{
+#ifdef WII
+				VM_Deinit();
+				AESND_Pause(true);
+				// Disconnect Wii Remotes (and fakemote DS4s) before jumping to the loader stub
+				WPAD_Shutdown();
+				if (*(volatile unsigned int*)0x80001804 == 0x53545542 &&
+				    *(volatile unsigned int*)0x80001808 == 0x48415858)
+					((void (*)(void))0x80001800)();
+				SYS_ResetSystem(SYS_RETURNTOMENU, 0, 0);
+#else
 				_exit(EXIT_SUCCESS);
+#endif
+			}
 		}
 
 		char increment = 3;

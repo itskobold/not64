@@ -35,6 +35,10 @@
 #endif
 
 #include <gccore.h>
+#include <ogc/libversion.h>
+#if _V_MAJOR_ >= 3
+#include <tuxedo/thread.h>
+#endif
 #include "../menu/MenuContext.h"
 #include "../libgui/MessageBox.h"
 //#include "../gui/gui_GX-menu.h"
@@ -746,16 +750,32 @@ static void Initialise (void){
 #endif*/
 
 	// Init PS GQRs so I can load signed/unsigned chars/shorts as PS values
-	CAST_SetGQR2(GQR_TYPE_U8, 8);
-	CAST_SetGQR3(GQR_TYPE_U16, 16);
 	/* GQR4-7 as libogc-rice's startup (__InitPS) left them: unsigned/signed 8 and 16 bit, unscaled.
 	   The recompiler (QR5, QR7: MIPS-to-PPC.c) and RSP.cpp (GQR7) load through them. devkitPro
 	   libogc's startup clears them all (32-bit floats), and keeps them per thread: this is the
-	   emulation's thread. */
-	CAST_SetGQR4(GQR_TYPE_U8, 0);
-	CAST_SetGQR5(GQR_TYPE_U16, 0);
-	CAST_SetGQR6(GQR_TYPE_S8, 0);
-	CAST_SetGQR7(GQR_TYPE_S16, 0);
+	   emulation's thread.
+	   Under libogc 3.x (tuxedo), voluntary switches (__PPCContextPrepareToJump: VSync, usleep,
+	   IOS/FS) do not save GQR0-7 into ctx.gqr[], while resuming unconditionally restores
+	   ctx.gqr[0-7] into hardware: seed ctx.gqr[2-7] too so they survive every voluntary block. */
+	{
+		u32 level = IRQ_Disable();
+		CAST_SetGQR2(GQR_TYPE_U8, 8);
+		CAST_SetGQR3(GQR_TYPE_U16, 16);
+		CAST_SetGQR4(GQR_TYPE_U8, 0);
+		CAST_SetGQR5(GQR_TYPE_U16, 0);
+		CAST_SetGQR6(GQR_TYPE_S8, 0);
+		CAST_SetGQR7(GQR_TYPE_S16, 0);
+#if _V_MAJOR_ >= 3
+		PPCContext *ctx = &KThreadGetSelf()->ctx;
+		ctx->gqr[2] = (((((8) << 8) & GQR_SCALE_MASK) | GQR_TYPE_U8) << 16)  | ((((8) << 8) & GQR_SCALE_MASK) | GQR_TYPE_U8);
+		ctx->gqr[3] = (((((16) << 8) & GQR_SCALE_MASK) | GQR_TYPE_U16) << 16) | ((((16) << 8) & GQR_SCALE_MASK) | GQR_TYPE_U16);
+		ctx->gqr[4] = (GQR_TYPE_U8 << 16)  | GQR_TYPE_U8;
+		ctx->gqr[5] = (GQR_TYPE_U16 << 16) | GQR_TYPE_U16;
+		ctx->gqr[6] = (GQR_TYPE_S8 << 16)  | GQR_TYPE_S8;
+		ctx->gqr[7] = (GQR_TYPE_S16 << 16) | GQR_TYPE_S16;
+#endif
+		IRQ_Restore(level);
+	}
 }
 
 void video_mode_init(GXRModeObj *videomode,unsigned int *fb1, unsigned int *fb2)
