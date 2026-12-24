@@ -93,16 +93,27 @@
 #define RECOMPMETA_LO   (BLOCKS_HI)
 #define RECOMPMETA_HI   (RECOMPMETA_LO + RECOMPMETA_SIZE)
 
+// 288KB for the recompiler's compile-time scratch buffers (code/cold/labels/fixups)
+#define RECOMPBUF_SIZE (288*KB)
+#define RECOMPBUF_LO   (RECOMPMETA_HI)
+#define RECOMPBUF_HI   (RECOMPBUF_LO + RECOMPBUF_SIZE)
+
+// 96KB for audio time-stretcher buffers (fifo, out_buf, mid, midMono)
+#define AUDIOSTRETCH_SIZE (96*KB)
+#define AUDIOSTRETCH_LO   (RECOMPBUF_HI)
+#define AUDIOSTRETCH_HI   (AUDIOSTRETCH_LO + AUDIOSTRETCH_SIZE)
+
 // Unclaimed MEM2: everything above the last fixed region
-#define UNCLAIMED_SIZE (MEM2_HI - RECOMPMETA_HI)
-#define UNCLAIMED_LO   (RECOMPMETA_HI)
+#define UNCLAIMED_SIZE (MEM2_HI - AUDIOSTRETCH_HI)
+#define UNCLAIMED_LO   (AUDIOSTRETCH_HI)
 #define UNCLAIMED_HI   (MEM2_HI)
 
 #define MEM2_USED_SIZE (ROMCACHE_SIZE + TLBLUT_SIZE \
                         + TEXCACHE_SIZE + INVCODE_SIZE \
                         + FONT_SIZE + FLASHRAM_SIZE \
                         + SRAM_SIZE + MEMPACK_SIZE \
-                        + BLOCKS_SIZE + RECOMPMETA_SIZE)
+                        + BLOCKS_SIZE + RECOMPMETA_SIZE \
+                        + RECOMPBUF_SIZE + AUDIOSTRETCH_SIZE)
 // The fixed regions are laid out back to back after the two XFBs (and their
 // 2 KB guards): the whole chain must end below MEM2_HI
 #if (2*KB + 2*XFB_SIZE + 2*KB + MEM2_USED_SIZE) > (0x933E0000-0x90000000)

@@ -273,6 +273,30 @@ void RecompCache_FlushPending(void){
 	pendingFree = NULL;
 }
 
+static void renumber_lru(void){
+	// Handle nextLRU overflows
+	// By heap-sorting and assigning new LRUs
+	heapify();
+	// Since you can't do an in-place min-heap ascending-sort
+	//   I have to create a new heap
+	CacheMetaNode** newHeap = malloc(maxHeapSize * sizeof(CacheMetaNode*));
+	if(!newHeap){
+		// Can't renumber now: try again on the next update
+		nextLRU = 0x80000000;
+		return;
+	}
+	int i, savedSize = heapSize;
+	for(i=0; heapSize > 0; ++i){
+		newHeap[i] = heapPop();
+		newHeap[i]->func->lru = i;
+	}
+	free(cacheHeap);
+	cacheHeap = newHeap;
+	for(i=0; i<savedSize; ++i) cacheHeap[i]->index = i;
+
+	nextLRU = heapSize = savedSize;
+}
+
 static inline void update_lru(PowerPC_func* func){
 	func->lru = nextLRU++;
 	// Its LRU only grew: sift it down, so the heap stays ordered and
@@ -281,29 +305,8 @@ static inline void update_lru(PowerPC_func* func){
 	if(n && n->index < heapSize && cacheHeap[n->index] == n)
 		heapDown(n->index);
 
-	if(!nextLRU || nextLRU>0x80000000){
-		// Handle nextLRU overflows
-		// By heap-sorting and assigning new LRUs
-		heapify();
-		// Since you can't do an in-place min-heap ascending-sort
-		//   I have to create a new heap
-		CacheMetaNode** newHeap = malloc(maxHeapSize * sizeof(CacheMetaNode*));
-		if(!newHeap){
-			// Can't renumber now: try again on the next update
-			nextLRU = 0x80000000;
-			return;
-		}
-		int i, savedSize = heapSize;
-		for(i=0; heapSize > 0; ++i){
-			newHeap[i] = heapPop();
-			newHeap[i]->func->lru = i;
-		}
-		free(cacheHeap);
-		cacheHeap = newHeap;
-		for(i=0; i<savedSize; ++i) cacheHeap[i]->index = i;
-
-		nextLRU = heapSize = savedSize;
-	}
+	if(!nextLRU || nextLRU>0x80000000)
+		renumber_lru();
 }
 
 static void release(int minNeeded){
@@ -345,6 +348,8 @@ static void release(int minNeeded){
 		heapPush(kept[--numKept]);
 		heapUp(heapSize-1);
 	}
+	if(!nextLRU || nextLRU>0x80000000)
+		renumber_lru();
 }
 
 void RecompCache_Alloc(unsigned int size, unsigned int address, PowerPC_func* func){

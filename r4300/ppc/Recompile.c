@@ -57,26 +57,44 @@ static PowerPC_instr** code_addr;
 static unsigned char isJmpDst[1024];
 
 #define CODE_BUFFER_SIZE (1024*32)
-static PowerPC_instr code_buffer[CODE_BUFFER_SIZE];
-static PowerPC_instr* dst_limit;
+#define COLD_BUFFER_SIZE (1024*16)
+#define MAX_LABELS 4096
+#define MAX_FIXUPS 8192
+typedef struct { PowerPC_instr* at; int label; } LabelFixup;
 
 /* Cold code (slow paths) is written to cold_buffer while the function is
    compiled, and placed after the function's code once it is done, out of the
    way of the hot code in the instruction cache. Branches between the two go
    through labels, resolved once the cold code has its place. If a
    conditional branch can't reach (bc reaches +/-32 KB), the function is
-   compiled again with its cold code inline, each piece jumped over. */
-#define COLD_BUFFER_SIZE (1024*16)
+   compiled again with its cold code inline, each piece jumped over.
+   On Wii, these compile-time scratch buffers live in MEM2 (RECOMPBUF_LO) so
+   MEM1 stays free for executable JIT code and runtime allocations. */
+#ifdef HW_RVL
+typedef struct {
+	PowerPC_instr  code_buffer[CODE_BUFFER_SIZE];
+	PowerPC_instr  cold_buffer[COLD_BUFFER_SIZE];
+	PowerPC_instr* labels[MAX_LABELS];
+	LabelFixup     fixups[MAX_FIXUPS];
+} RecompScratch;
+_Static_assert(sizeof(RecompScratch) <= RECOMPBUF_SIZE, "RecompScratch exceeds RECOMPBUF_SIZE");
+#define recomp_scratch ((RecompScratch*)RECOMPBUF_LO)
+#define code_buffer    (recomp_scratch->code_buffer)
+#define cold_buffer    (recomp_scratch->cold_buffer)
+#define labels         (recomp_scratch->labels)
+#define fixups         (recomp_scratch->fixups)
+#else
+static PowerPC_instr code_buffer[CODE_BUFFER_SIZE];
 static PowerPC_instr cold_buffer[COLD_BUFFER_SIZE];
+static PowerPC_instr* labels[MAX_LABELS];
+static LabelFixup fixups[MAX_FIXUPS];
+#endif
+static PowerPC_instr* dst_limit;
 static PowerPC_instr* hot_dst;   // The hot code's dst while in cold code
 static PowerPC_instr* cold_dst;  // Where the next cold code goes
 static PowerPC_instr* cold_skip; // Inline: the branch over the cold code
 static int in_cold, cold_inline;
-#define MAX_LABELS 4096
-static PowerPC_instr* labels[MAX_LABELS];
 static int num_labels;
-#define MAX_FIXUPS 8192
-static struct { PowerPC_instr* at; int label; } fixups[MAX_FIXUPS];
 static int num_fixups;
 static PowerPC_instr* code_addr_buffer[1024];
 // Set when code_buffer or jump_table would overflow: the function is then
@@ -620,33 +638,61 @@ void init_block(PowerPC_block* ppc_block){
 	invalid_code_set(ppc_block->start_address>>12, 0);
 }
 
+// Whether any alias of the physical KSEG0 page still holds compiled code
+//   (KSEG0 itself, KSEG1, or a TLB-mapped virtual page). genCheckMemory only
+//   checks invalid_code[KSEG0 page], so it must stay 0 while any alias has code.
+static int phys_page_has_code(unsigned long paddr){
+	unsigned long kseg0 = (paddr & ~0xFFF) & ~0x20000000;
+	if(kseg0 < 0x80000000 || kseg0 >= 0xA0000000) return 0;
+	PowerPC_block* pblock = blocks_get(kseg0 >> 12);
+	if(pblock){
+		if(pblock->funcs) return 1;
+		for(int i = 0; i < PPC_BLOCK_ALIASES; ++i){
+			unsigned int a = pblock->aliases[i];
+			if(!a) continue;
+			PowerPC_block* vb = blocks_get(a - 1);
+			if(vb && vb->phys_page == kseg0 && vb->funcs) return 1;
+		}
+	}
+	PowerPC_block* kseg1 = blocks_get((kseg0 ^ 0x20000000) >> 12);
+	if(kseg1 && kseg1->funcs) return 1;
+	return 0;
+}
+
 void deinit_block(PowerPC_block* ppc_block){
 	PowerPC_block* temp_block;
 	invalidate_block(ppc_block);
 
-	// We need to mark all equivalent addresses as invalid
-	if(ppc_block->end_address < 0x80000000 || ppc_block->start_address >= 0xc0000000){
-		unsigned long paddr;
-
-		paddr = virtual_to_physical_address(ppc_block->start_address, 2);
-		temp_block = blocks_get(paddr>>12);
-		if(temp_block)
-			invalid_code_set(paddr>>12, 1);
-
-		paddr += ppc_block->end_address - ppc_block->start_address - 4;
-		temp_block = blocks_get(paddr>>12);
-		if(temp_block)
-			invalid_code_set(paddr>>12, 1);
-	} else {
-		unsigned long paddr;
-
-		paddr = ppc_block->start_address ^ 0x20000000;
-		temp_block = blocks_get(paddr>>12);
-		if(temp_block)
-			invalid_code_set(paddr>>12, 1);
-	}
-
 	invalid_code_set(ppc_block->start_address>>12, 1);
+
+	// Update alias pages, keeping invalid_code[KSEG0 page] == 0 whenever
+	//   another alias of the same physical page still holds live code
+	if(ppc_block->end_address < 0x80000000 || ppc_block->start_address >= 0xc0000000){
+		unsigned long paddr = virtual_to_physical_address(ppc_block->start_address, 2);
+		unsigned long saved = ppc_block->phys_page;
+		if(saved && !phys_page_has_code(saved)){
+			temp_block = blocks_get(saved>>12);
+			if(temp_block) invalid_code_set(saved>>12, 1);
+		}
+		if(paddr){
+			temp_block = blocks_get(paddr>>12);
+			if(temp_block && !phys_page_has_code(paddr))
+				invalid_code_set(paddr>>12, 1);
+
+			paddr += ppc_block->end_address - ppc_block->start_address - 4;
+			temp_block = blocks_get(paddr>>12);
+			if(temp_block && !phys_page_has_code(paddr))
+				invalid_code_set(paddr>>12, 1);
+		}
+	} else {
+		unsigned long paddr = ppc_block->start_address ^ 0x20000000;
+		unsigned long kseg0 = ppc_block->start_address & ~0x20000000;
+		temp_block = blocks_get(paddr>>12);
+		if(temp_block && (paddr != kseg0 || !phys_page_has_code(kseg0)))
+			invalid_code_set(paddr>>12, 1);
+		if(phys_page_has_code(kseg0))
+			invalid_code_set(kseg0>>12, 0);
+	}
 }
 
 int is_j_out(int branch, int is_aa){

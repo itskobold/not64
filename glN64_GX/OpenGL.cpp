@@ -1263,10 +1263,11 @@ void OGL_DrawTriangles()
 	// Triangles have their own vertex format (GX_VTXFMT2, set up in
 	//   OGL_GXinitDlist) and send only as many texture coordinates as the
 	//   texgens read: TEX0 for T0, TEX1 for T1, TEX2 (0,0) for the Z texture.
-	//   The ones below the highest used are still sent, so texgen n always
-	//   reads attribute n
+	//   When NOISE is used, Set_TEV_combine sets NumTexGens=4 (TEXCOORD3 from
+	//   POS), so TEX0..2 must still be supplied for the lower texgens on real
+	//   Wii GX hardware.
 	const bool useT0 = combiner.usesT0, useT1 = combiner.usesT1;
-	const int numTex = (gDP.otherMode.depthSource == G_ZS_PRIM) ? 3 : (useT1 ? 2 : (useT0 ? 1 : 0));
+	const int numTex = (gDP.otherMode.depthSource == G_ZS_PRIM || combiner.usesNoise) ? 3 : (useT1 ? 2 : (useT0 ? 1 : 0));
 	if (OGL_GXvtxLayout != numTex)
 	{
 		GX_ClearVtxDesc();

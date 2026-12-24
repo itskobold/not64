@@ -18,10 +18,26 @@
 #define MAX_SEQ     (STRETCH_MAX_FREQ * 40 / 1000)
 #define MAX_OVERLAP (STRETCH_MAX_FREQ * 8 / 1000)
 
+#ifdef HW_RVL
+#include "../gc_memory/MEM2.h"
+typedef struct {
+	int16_t fifo[FIFO_FRAMES * 2];
+	int16_t out_buf[MAX_SEQ * 2];
+	int16_t mid[MAX_OVERLAP * 2];	// the tail of the last sequence
+	float   midMono[MAX_OVERLAP];
+} StretchBufs;
+_Static_assert(sizeof(StretchBufs) <= AUDIOSTRETCH_SIZE, "StretchBufs exceeds AUDIOSTRETCH_SIZE");
+#define st_bufs ((StretchBufs *)AUDIOSTRETCH_LO)
+#define fifo    (st_bufs->fifo)
+#define out_buf (st_bufs->out_buf)
+#define mid     (st_bufs->mid)
+#define midMono (st_bufs->midMono)
+#else
 static int16_t fifo[FIFO_FRAMES * 2];
 static int16_t out_buf[MAX_SEQ * 2];
 static int16_t mid[MAX_OVERLAP * 2];	// the tail of the last sequence
 static float midMono[MAX_OVERLAP];
+#endif
 static int avail;						// frames in fifo
 static int seq, seek, overlap;
 static int haveMid;

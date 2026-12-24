@@ -535,6 +535,7 @@ const struct
 
 void TextureCache_Init()
 {
+	if (++TMEMgen == 0) TMEMgen = 1;
 	cache.current[0] = NULL;
 	cache.current[1] = NULL;
 	cache.top = NULL;

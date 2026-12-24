@@ -207,6 +207,11 @@ static int idle_loop_checks(int offset, int bases[IDLE_MAX_CHECKS],
 	//   and offset is from it)
 	for(i=offset; i<=0; ++i)
 		if(!get_src_rel(i, &body[n++])) return -1;
+	// If code can branch into the middle of the loop (past the header), the
+	//   first iteration may reach this branch without having loaded the polled
+	//   memory yet: don't skip Count before the loop body has run
+	for(i=offset+1; i<=0; ++i)
+		if(is_j_dst(i)) return -1;
 
 	unsigned int written = 0;   // Registers the loop writes
 	for(i=0; i<n; ++i){
@@ -385,6 +390,8 @@ static int branch(short offset, condition cond, int link, int likely){
 #endif
 		int lbl_busy = new_label();
 		if(cond != NONE) gen_bc_label(nbo, bi, lbl_busy);
+		// Don't rewind Count if an interrupt is already due (cr3 = next_interupt ? Count)
+		gen_bc_label(0x04, CR3*4 + 1, lbl_busy); // ble cr3
 		// Every polled address it reads through a register is in RDRAM
 		for(int c=0; c<idle_checks; ++c){
 			GEN_LWZ(ppc, R4, SDAREL(reg) + idle_bases[c]*8+4, R13);
@@ -5951,6 +5958,12 @@ extern unsigned long *const tlb_LUT_w;
 static void genTLBProbe(memType type, int count, int slow, int resume){
 	PowerPC_instr ppc;
 	unsigned long* lut = type >= MEM_SW ? tlb_LUT_w : tlb_LUT_r;
+	// KSEG0 and KSEG1 (bits 31..30 == 2) bypass the TLB on R4300
+	GEN_RLWINM(ppc, R0, R3, 2, 30, 31);
+	set_next_dst(ppc);
+	GEN_CMPLI(ppc, CR0, R0, 2);
+	set_next_dst(ppc);
+	gen_bc_label(BC_EQ(CR0), slow);
 	// r28 = lut[r3 >> 12]
 	GEN_RLWINM(ppc, DYNAREG_TEMP, R3, 22, 10, 29);
 	set_next_dst(ppc);

@@ -36,7 +36,7 @@ void TMEM_UpdateMirror( u32 start, u32 end )
 	if (end > TMEM_SIZE) end = TMEM_SIZE;
 	if (start < end)
 		memcpy( &TMEM[TMEM_SIZE + start], &TMEM[start], (end - start) * sizeof( u64 ) );
-	TMEMgen++;
+	if (++TMEMgen == 0) TMEMgen = 1;
 }
 u8 *RDRAM;
 u32 RDRAMSize;
