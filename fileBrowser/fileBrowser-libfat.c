@@ -30,6 +30,7 @@
 #include <unistd.h>
 #include <sys/dir.h>
 #include "fileBrowser.h"
+#include "../gc_input/wfctl.h"
 #ifndef HW_RVL
 #include "../main/ata.h"
 #endif
@@ -115,12 +116,32 @@ fileBrowser_file saveDir_libfat_Default =
 	 };
 	 
 fileBrowser_file saveDir_libfat =
-	{ "fat:/WII SAVES/N64/saves",	// the USB drive: named for the console, in WII SAVES with the loader's other saves
+	{ "fat:" WFSAVES_DEFAULT "/N64/saves",	// the USB drive: in the folder of the user who is playing (fileBrowser_libfat_setSavesRoot)
 	  0,
 	  0,
 	  0,
 	  FILE_BROWSER_ATTR_DIR
 	 };
+
+static char fatSavesRoot[sizeof("fat:") + WFSAVES_MAX] = "fat:" WFSAVES_DEFAULT;
+
+/* saves and save states: fopen doesn't make folders */
+static void makeFatFolders(void)
+{
+  char n64[sizeof(fatSavesRoot) + 8];
+  mkdir("fat:/WIIFLOW PROFILES", 0755);
+  mkdir(fatSavesRoot, 0755);
+  snprintf(n64, sizeof(n64), "%s/N64", fatSavesRoot);
+  mkdir(n64, 0755);
+  mkdir(saveDir_libfat.name, 0755);
+}
+
+/* root: wfctl_saves_root(). Before anything is saved or loaded */
+void fileBrowser_libfat_setSavesRoot(const char* root)
+{
+  snprintf(fatSavesRoot, sizeof(fatSavesRoot), "fat:%s", root);
+  snprintf(saveDir_libfat.name, sizeof(saveDir_libfat.name), "%s/N64/saves", fatSavesRoot);
+}
 
 void continueRemovalThread()
 {
@@ -371,9 +392,7 @@ int fileBrowser_libfat_init(fileBrowser_file* f){
     else
       res = 1;
     if(res) {
-      mkdir("fat:/WII SAVES", 0755);
-      mkdir("fat:/WII SAVES/N64", 0755);
-      mkdir("fat:/WII SAVES/N64/saves", 0755); // saves and save states: fopen doesn't make folders
+      makeFatFolders();
     }
   }
 #else
@@ -425,9 +444,7 @@ int fileBrowser_libfat_init(fileBrowser_file* f){
     else
       res = 1;
     if(res) {
-      mkdir("fat:/WII SAVES", 0755);
-      mkdir("fat:/WII SAVES/N64", 0755);
-      mkdir("fat:/WII SAVES/N64/saves", 0755); // saves and save states: fopen doesn't make folders
+      makeFatFolders();
     }
   }
 #endif

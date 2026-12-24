@@ -256,6 +256,9 @@ int main(int argc, char* argv[]){
 	SYS_SetArena2Lo(UNCLAIMED_LO);
 #endif
 	/* INITIALIZE */
+#ifdef HW_RVL
+	fileBrowser_libfat_setSavesRoot(wfctl_saves_root(argc, argv));
+#endif
 #ifdef DEBUGON
 	//DEBUG_Init(GDBSTUB_DEVICE_TCP,GDBSTUB_DEF_TCPPORT); //Default port is 2828
 	DEBUG_Init(GDBSTUB_DEVICE_USB, 1);

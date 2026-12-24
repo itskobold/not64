@@ -16,6 +16,10 @@
  * them. (The DS4 reaches the emulators as a Classic Controller: fakemote, told by WiiFlow's
  * launch hint, puts its buttons on the Classic Controller's.)
  *
+ * WiiFlow has several users, each with their own saves, and passes the folder of the one who is
+ * playing as another argument, without the device: WFSAVES:/WIIFLOW PROFILES/<user>. The emulator
+ * keeps its saves on the USB drive below it, in a folder named for the console (wfctl_saves_root).
+ *
  * The same file is in every emulator WiiFlow starts (fceugx, snes9xgx, vbagx, Genesis Plus GX,
  * WiiSXRX, Not64): keep the copies the same. Plain C, no allocation. */
 #ifndef WFCTL_H
@@ -24,6 +28,10 @@
 #include <string.h>
 
 #define WFCTL_PREFIX "WFCTL:"
+#define WFSAVES_PREFIX "WFSAVES:"
+#define WFSAVES_PROFILES "/WIIFLOW PROFILES/"
+#define WFSAVES_DEFAULT WFSAVES_PROFILES "Guest" /* started without WiiFlow */
+#define WFSAVES_MAX 48 /* the longest folder taken, with its end */
 
 /* The schemes */
 enum { WFCTL_SIDEWAYS, WFCTL_NUNCHUK, WFCTL_CLASSIC, WFCTL_GAMECUBE, WFCTL_SCHEMES };
@@ -64,9 +72,30 @@ static const char *const wfctl_button_names[WFB_COUNT] = {
 	"G_C_UP", "G_C_DOWN", "G_C_LEFT", "G_C_RIGHT",
 };
 
-static inline int wfctl_is_arg(const char *arg)
+static inline int wfctl_is_controls(const char *arg)
 {
 	return arg != NULL && strncmp(arg, WFCTL_PREFIX, sizeof(WFCTL_PREFIX) - 1) == 0;
+}
+
+/* one of WiiFlow's arguments, not one of the emulator's own */
+static inline int wfctl_is_arg(const char *arg)
+{
+	return wfctl_is_controls(arg) || (arg != NULL && strncmp(arg, WFSAVES_PREFIX, sizeof(WFSAVES_PREFIX) - 1) == 0);
+}
+
+/* The folder of the user who is playing, "/WIIFLOW PROFILES/<user>" */
+static inline const char *wfctl_saves_root(int argc, char *argv[])
+{
+	int i;
+	for (i = 1; i < argc; ++i)
+		if (argv[i] != NULL && strncmp(argv[i], WFSAVES_PREFIX, sizeof(WFSAVES_PREFIX) - 1) == 0) {
+			const char *root = argv[i] + sizeof(WFSAVES_PREFIX) - 1;
+			const size_t len = strlen(root), base = sizeof(WFSAVES_PROFILES) - 1;
+			if (len > base && len < WFSAVES_MAX && strncmp(root, WFSAVES_PROFILES, base) == 0
+					&& strpbrk(root + base, "/\\:") == NULL)
+				return root;
+		}
+	return WFSAVES_DEFAULT;
 }
 
 /* The index of name (len characters) in names[count], or -1 */
@@ -94,7 +123,7 @@ static inline int wfctl_read(int argc, char *argv[], wfctl_fn fn, void *ctx)
 	int i, n = 0;
 
 	for (i = 1; i < argc && p == NULL; ++i)
-		if (wfctl_is_arg(argv[i]))
+		if (wfctl_is_controls(argv[i]))
 			p = argv[i] + sizeof(WFCTL_PREFIX) - 1;
 	if (p == NULL)
 		return 0;
