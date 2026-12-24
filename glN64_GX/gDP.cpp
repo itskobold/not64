@@ -405,11 +405,10 @@ void gDPSetColorImage( u32 format, u32 size, u32 width, u32 address )
 		}
 
 		gDP.colorImage.changed = FALSE;
-
-		if (width == VI.width)
-			gDP.colorImage.height = VI.height;
- 		else
-			gDP.colorImage.height = 1;
+		// Start at 1 and let actual draws (clipped to gDP.scissor.lry) grow
+		//   colorImage.height: a game can set colorImage to a small scratch
+		//   buffer whose stride happens to equal VI.width (e.g. Conker).
+		gDP.colorImage.height = 1;
 	}
 
 	gDP.colorImage.format = format;
@@ -896,7 +895,12 @@ void gDPFillRectangle( s32 ulx, s32 uly, s32 lrx, s32 lry )
 
 	if (depthBuffer.current) depthBuffer.current->cleared = FALSE;
 	gDP.colorImage.changed = TRUE;
-	gDP.colorImage.height = max( gDP.colorImage.height, (unsigned int)lry );
+	// Hardware clips FillRectangle to the scissor box: don't let RDP_FillRect's
+	//   +1 (needed for fill/copy mode) push colorImage.height past the buffer
+	unsigned int fillY = (unsigned int)lry;
+	if (gDP.scissor.lry > 0.0f && fillY > (unsigned int)gDP.scissor.lry)
+		fillY = (unsigned int)gDP.scissor.lry;
+	gDP.colorImage.height = max( gDP.colorImage.height, fillY );
 
 #ifdef DEBUG
 	DebugMsg( DEBUG_HIGH | DEBUG_HANDLED, "gDPFillRectangle( %i, %i, %i, %i );\n",

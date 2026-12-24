@@ -39,6 +39,7 @@ int fileBrowser_libfat_writeFile(fileBrowser_file*, void*, unsigned int);
 int fileBrowser_libfat_seekFile(fileBrowser_file*, unsigned int, unsigned int);
 int fileBrowser_libfat_init(fileBrowser_file* f);
 int fileBrowser_libfat_deinit(fileBrowser_file* f);
+void fileBrowser_libfat_shutdown(void);
 
 int fileBrowser_libfatROM_readFile(fileBrowser_file*, void*, unsigned int);
 int fileBrowser_libfatROM_deinit(fileBrowser_file* f);

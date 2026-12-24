@@ -505,3 +505,15 @@ int fileBrowser_libfatROM_readFile(fileBrowser_file* file, void* buffer, unsigne
 	return bytes_read;
 }
 
+
+void fileBrowser_libfat_shutdown(void){
+  pauseRemovalThread();
+  if(fd) { fclose(fd); fd = NULL; fd_path[0] = 0; }
+#ifdef HW_RVL
+  if(sdMounted) { fatUnmount("sd:"); sdMounted = 0; }
+  if(fatMounted) { fatUnmount("fat:"); fatMounted = 0; }
+  frontsd->shutdown();
+  USBStorage_Deinitialize();
+  USB_Deinitialize();
+#endif
+}

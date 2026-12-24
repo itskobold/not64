@@ -107,10 +107,18 @@ static __inline__ void tlbie(void* p)
 	asm volatile("sync; tlbie %0; sync" :: "r"(p) : "memory");
 }
 
-// After the R or C bit of a PTE changed in the cache
+// Flush and invalidate a PTE's cache line so hardware table walks see the write
+// and subsequent reads don't observe stale R/C bits.
 static __inline__ void pte_store(void* p)
 {
-	asm volatile("dcbst 0,%0; sync" :: "r"(p) : "memory");
+	asm volatile("dcbf 0,%0; sync" :: "r"(p) : "memory");
+}
+
+// Invalidate a clean PTE cache line before reading hardware-updated R/C bits.
+// Safe because every PTE write immediately runs pte_store (dcbf).
+static __inline__ void pte_invalidate(void* p)
+{
+	asm volatile("dcbi 0,%0; sync" :: "r"(p) : "memory");
 }
 
 static u16 locate_oldest(void)
@@ -129,6 +137,7 @@ static u16 locate_oldest(void)
 
 		p = HTABORG+phys_map[head].pte_index;
 		tlbie(VM_Base+phys_map[head].page_index);
+		pte_invalidate(p);
 
 		if (p->C)
 		{
@@ -147,7 +156,7 @@ static u16 locate_oldest(void)
 
 		// Invalidate the PTE (in memory too: the table walk reads memory)
 		p->data[0] = 0;
-		asm volatile("dcbst 0,%0; sync" :: "r"(p) : "memory");
+		pte_store(p);
 		tlbie(VM_Base+phys_map[head].page_index);
 
 		pmap_head = head+1;
@@ -170,6 +179,9 @@ static PTE* StorePTE(PTEG pteg, u32 virtual, u32 physical, u8 WIMG, u8 PP, int s
 
 	for (i=0; i < 8; i++)
 	{
+		if ((i & 3) == 0)
+			pte_invalidate(pteg+i);
+
 		if (pteg[i].data[0] == p.data[0])
 		{
 //			printf("Error: address %08x already had a PTE entry\n", virtual);
@@ -180,11 +192,11 @@ static PTE* StorePTE(PTEG pteg, u32 virtual, u32 physical, u8 WIMG, u8 PP, int s
 
 		asm volatile("sync; tlbie %0; sync" : : "r"(virtual) : "memory");
 		// Architected PTE update: the RPN word, then the valid word. The
-		//   hardware table walk reads memory: push the PTE out of the cache
+		//   hardware table walk reads memory: flush & invalidate the PTE line.
 		pteg[i].data[1] = p.data[1];
 		asm volatile("eieio" ::: "memory");
 		pteg[i].data[0] = p.data[0];
-		asm volatile("dcbst 0,%0; sync" :: "r"(pteg+i) : "memory");
+		pte_store(pteg+i);
 //		if (i || secondary)
 //			printf("PTE for address %08x/%08x in PTEG %p index %d (%s)\n", virtual, physical, pteg, i, secondary ? "secondary" : "primary");
 		return pteg+i;
@@ -234,13 +246,17 @@ static u16 locate_in_pteg(u16 index)
 		if (!phys_map[i].valid || phys_map[i].locked)
 			continue;
 		p = HTABORG+phys_map[i].pte_index;
-		if (p >= pteg && p < pteg+8 && p->valid)
+		if (p >= pteg && p < pteg+8)
 		{
+			pte_invalidate(p);
+			if (!p->valid)
+				continue;
 			tlbie(VM_Base+phys_map[i].page_index);
 			if (p->C)
 				phys_map[i].dirty = 1;
 			p->data[0] = 0;
 			pte_store(p);
+			tlbie(VM_Base+phys_map[i].page_index);
 			return i;
 		}
 	}
@@ -381,6 +397,8 @@ void* VM_Init(size_t VMSize, size_t MEMSize)
 	tlbia();
 	DCZeroRange(MEM_Base, MEMSize);
 	HTABORG = (PTE*)(((u32)MEM_Base+0xFFFF)&~0xFFFF);
+	DCFlushRange(HTABORG, PTE_SIZE);
+	asm volatile("sync" ::: "memory");
 //	printf("HTABORG: %p\n", HTABORG);
 
 	/* Attempt to make the pagefile the correct size.
@@ -417,7 +435,7 @@ void* VM_Init(size_t VMSize, size_t MEMSize)
 	// initial commit: map pmap_max pages to fill PTEs with valid RPNs
 	for (index=0,v_index=0; index<pmap_max; ++index,++v_index)
 	{
-		if ((PTE*)(MEM_Base+index) == HTABORG)
+		if (MEM_VIRTUAL_TO_PHYSICAL(MEM_Base+index) == MEM_VIRTUAL_TO_PHYSICAL(HTABORG))
 		{
 //			printf("p_map hole: %u -> %u\n", index, index+(PTE_SIZE/PAGE_SIZE));
 			for (i=0; i<(PTE_SIZE/PAGE_SIZE); ++i,++index)
@@ -531,6 +549,7 @@ void VM_InvalidateAll(void)
 			PTE *p = HTABORG+phys_map[index].pte_index;
 
 			// clear reference bits
+			pte_invalidate(p);
 			p->R = 0;
 			p->C = 0;
 			pte_store(p);
@@ -577,11 +596,14 @@ int vm_dsi_handler(u32 dsisr, u32 dar)
 
 	// The new PTE must fit in its PTEG pair: if that is full, replace a page
 	//   mapped through it rather than the oldest page
+	int from_oldest = 0;
 	phys_index = pmap_max;
 	if (!pteg_has_room(virt_index))
 		phys_index = locate_in_pteg(virt_index);
-	if (phys_index >= pmap_max)
+	if (phys_index >= pmap_max) {
 		phys_index = locate_oldest();
+		from_oldest = 1;
+	}
 
 	// purge phys_index if it's dirty
 	if (phys_map[phys_index].dirty)
@@ -594,8 +616,8 @@ int vm_dsi_handler(u32 dsisr, u32 dar)
 		virt_map[flush_v_index].p_map_index = pmap_max;
 		phys_map[phys_index].dirty = 0;
 
-		// optimize by flushing up to four dirty pages at once
-		for (pages_to_flush=1; pages_to_flush < 4; pages_to_flush++)
+		// optimize by flushing up to four dirty pages at once (only when pmap_head == phys_index+1)
+		for (pages_to_flush=1; from_oldest && pages_to_flush < 4; pages_to_flush++)
 		{
 			PTE *p;
 
@@ -613,6 +635,7 @@ int vm_dsi_handler(u32 dsisr, u32 dar)
 
 			// page should only be flushed if it's dirty
 			p = HTABORG+phys_map[pmap_head].pte_index;
+			pte_invalidate(p);
 			if (p->C)
 			{
 				tlbie(VM_Base+phys_map[pmap_head].page_index);

@@ -34,7 +34,10 @@ extern "C" {
 #ifdef WII
 #include <aesndlib.h>
 #include <wiiuse/wpad.h>
+#include <ogc/isfs.h>
+#include <ogc/machine/processor.h>
 #include "../main/wii_vm.h"
+void fileBrowser_libfat_shutdown(void);
 #endif 
 }
 
@@ -121,11 +124,15 @@ void Gui::draw()
 #ifdef WII
 				VM_Deinit();
 				AESND_Pause(true);
-				// Disconnect Wii Remotes (and fakemote DS4s) before jumping to the loader stub
+				fileBrowser_libfat_shutdown();
+				ISFS_Deinitialize();
 				WPAD_Shutdown();
 				if (*(volatile unsigned int*)0x80001804 == 0x53545542 &&
 				    *(volatile unsigned int*)0x80001808 == 0x48415858)
+				{
+					SYS_ResetSystem(SYS_SHUTDOWN, 0, 0);
 					((void (*)(void))0x80001800)();
+				}
 				SYS_ResetSystem(SYS_RETURNTOMENU, 0, 0);
 #else
 				_exit(EXIT_SUCCESS);

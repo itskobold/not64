@@ -23,6 +23,8 @@
 **/
 
 #include <stdio.h>
+#include <stdlib.h>
+#include <malloc.h>
 #include <string.h>
 #include <ogc/system.h>
 #include <ogc/video.h>
@@ -167,6 +169,17 @@ int ROMCache_load(fileBrowser_file* file)
 	
 	int swap_checked = 0;
 	unsigned char buf[ZIPCHUNK];
+	unsigned char* read_buf = NULL;
+	unsigned int read_buf_size = 0;
+	if (!ROMCompressed) {
+		read_buf = memalign(32, 64*KB);
+		if (read_buf) {
+			read_buf_size = 64*KB;
+		} else {
+			read_buf = buf;
+			read_buf_size = sizeof(buf);
+		}
+	}
 	do {
 		if (ROMCompressed) {
 			bytes_read = romFile_readFile(file, buf, ZIPCHUNK);
@@ -179,17 +192,20 @@ int ROMCache_load(fileBrowser_file* file)
 				return ROM_CACHE_ERROR_READ;
 		} else {
 			// When VM is active (ROMTooBig), ROMCache is a 0x7xxxxxxx virtual
-			// address that IOS/USB/SD DMA cannot translate: read into MEM1 buf
-			// and copy into ROMCache so the CPU faults pages in cleanly.
-			unsigned int want = rom_length - i < sizeof(buf) ? rom_length - i : sizeof(buf);
-			bytes_read = romFile_readFile(file, buf, want);
-			if (bytes_read <= 0) // error, or the file ended early
+			// address that IOS/USB/SD DMA cannot translate: read into an aligned
+			// MEM1 buffer and copy into ROMCache so the CPU faults pages in cleanly.
+			unsigned int want = rom_length - i < read_buf_size ? rom_length - i : read_buf_size;
+			bytes_read = romFile_readFile(file, read_buf, want);
+			if (bytes_read <= 0) { // error, or the file ended early
+				if (read_buf != buf) free(read_buf);
 				return ROM_CACHE_ERROR_READ;
-			memcpy(ROMCache + i, buf, bytes_read);
+			}
+			memcpy(ROMCache + i, read_buf, bytes_read);
 		}
 		
 		if (!swap_checked && i + bytes_read >= 4) {
 			if (init_byte_swap(*(u32*)ROMCache) == BYTE_SWAP_BAD) {
+				if (read_buf && read_buf != buf) free(read_buf);
 				romFile_deinit(file);
 				return ROM_CACHE_INVALID_ROM;
 			}
@@ -206,5 +222,6 @@ int ROMCache_load(fileBrowser_file* file)
 		}
 	} while (i < rom_length);
 	
+	if (read_buf && read_buf != buf) free(read_buf);
 	return 0;
 }

@@ -138,8 +138,8 @@ void Focus::updateFocus()
 				default:
 					focusDirection = DIRECTION_NONE;
 				}
-				if (currentButtonsDownWii & (WPAD_BUTTON_A | WPAD_CLASSIC_BUTTON_A)) buttonsDown |= ACTION_SELECT;
-				if (currentButtonsDownWii & (WPAD_BUTTON_B | WPAD_CLASSIC_BUTTON_B)) buttonsDown |= ACTION_BACK;
+				if (currentButtonsDownWii & (WPAD_BUTTON_A | WPAD_CLASSIC_BUTTON_B)) buttonsDown |= ACTION_SELECT;
+				if (currentButtonsDownWii & (WPAD_BUTTON_B | WPAD_CLASSIC_BUTTON_A)) buttonsDown |= ACTION_BACK;
 				break;
 			default:
 				if (!wpad[i].ir.raw_valid && wpad[i].exp.type == WPAD_EXP_NONE)

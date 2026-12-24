@@ -29,6 +29,8 @@
 #include "Combiner.h"
 #include "Types.h"
 #include "gDP.h"
+#include "DepthBuffer.h"
+#include "VI.h"
 
 FrameBufferInfo frameBuffer;
 
@@ -218,9 +220,16 @@ static void FrameBuffer_CopyToRDRAM( FrameBuffer *buffer )
 	u32 bpp = (buffer->size == G_IM_SIZ_32b) ? 4 : (buffer->size == G_IM_SIZ_16b) ? 2 : 0;
 
 	// The depth buffer is drawn to as a color image only to clear it: games
-	//   that read depth back from RDRAM must not find colors there
+	//   that read depth back from RDRAM must not find colors there.
+	//   Also clamp full-width buffers to VI.height so an off-by-one height
+	//   estimate never overwrites game memory immediately after the buffer.
+	if (width == VI.width && VI.height > 0 && height > VI.height)
+		height = VI.height;
 	if (!texture->GXtexture || !texture->width || !texture->height || !bpp ||
+		(height < 2) ||
+		(gDP.colorImage.format != G_IM_FMT_RGBA) ||
 		(buffer->startAddress == gDP.depthImageAddress) ||
+		(DepthBuffer_FindBuffer( buffer->startAddress ) != NULL) ||
 		(buffer->startAddress + width * height * bpp > RDRAMSize))
 		return;
 
