@@ -4,10 +4,14 @@
  */
 
 #include <gccore.h>
+#include <ogc/libversion.h>
 #include <stdlib.h>
 #include <malloc.h>
 #include <errno.h>
 #include <ogc/machine/processor.h>
+#if _V_MAJOR_ >= 3
+#include <tuxedo/ppc/exception.h>
+#endif
 
 #include "../gc_memory/MEM2.h"
 #include "wii_vm.h"
@@ -271,8 +275,10 @@ static void tlbia(void)
 }
 
 void LoadingBar_showBar(float percent, const char* string);
+#if _V_MAJOR_ < 3
 void __exception_sethandler(u32 nExcept, void (*pHndl)());
 extern void default_exceptionhandler();
+#endif
 extern void dsi_exceptionhandler();
 
 // Undo a partial VM_Init
@@ -454,13 +460,20 @@ void* VM_Init(size_t VMSize, size_t MEMSize)
 	DCFlushRange(HTABORG, PTE_SIZE);
 	asm volatile("sync" ::: "memory");
 
-	// set SDR1
+	// set SDR1 and SR
+	asm volatile("sync" ::: "memory");
 	mtspr(25, MEM_VIRTUAL_TO_PHYSICAL(HTABORG)|HTABMASK);
 //	printf("SDR1: %08x\n", MEM_VIRTUAL_TO_PHYSICAL(HTABORG));
 	// enable SR
-	asm volatile("mtsrin %0,%1" :: "r"(VM_VSID), "r"(VM_Base));
-	// hook DSI
+	asm volatile("mtsrin %0,%1; isync" :: "r"(VM_VSID), "r"(VM_Base) : "memory");
+	// hook DSI (flush __ppc_excpt_table to physical RAM: exception entry reads it with DR=0)
+#if _V_MAJOR_ >= 3
+	PPCExcptSetHandler(PPC_EXCPT_DSI, dsi_exceptionhandler);
+	DCStoreRange(&__ppc_excpt_table[PPC_EXCPT_DSI], sizeof(PPCExcptHandlerFn));
+	asm volatile("sync" ::: "memory");
+#else
 	__exception_sethandler(EX_DSI, dsi_exceptionhandler);
+#endif
 
 	vm_initialized = 1;
 	vm_io_error = 0;
@@ -474,9 +487,15 @@ void VM_Deinit(void)
 		return;
 
 	// disable SR
-	asm volatile("mtsrin %0,%1" :: "r"(0x80000000), "r"(VM_Base));
+	asm volatile("sync; mtsrin %0,%1; isync" :: "r"(0x80000000), "r"(VM_Base) : "memory");
 	// restore default DSI handler
+#if _V_MAJOR_ >= 3
+	PPCExcptSetHandler(PPC_EXCPT_DSI, PPCExcptDefaultHandler);
+	DCStoreRange(&__ppc_excpt_table[PPC_EXCPT_DSI], sizeof(PPCExcptHandlerFn));
+	asm volatile("sync" ::: "memory");
+#else
 	__exception_sethandler(EX_DSI, default_exceptionhandler);
+#endif
 
 	if (vm_mutex != LWP_MUTEX_NULL)
 	{
@@ -538,23 +557,23 @@ void VM_InvalidateAll(void)
 	LWP_MutexUnlock(vm_mutex);
 }
 
-int vm_dsi_handler(u32 DSISR, u32 DAR)
+int vm_dsi_handler(u32 dsisr, u32 dar)
 {
 	u16 virt_index;
 	u16 phys_index;
 	u16 flush_v_index;
 
-	if (DAR<(u32)VM_Base || DAR>=0x80000000)
+	if (dar<(u32)VM_Base || dar>=0x80000000)
 		return 0;
-	if ((DSISR&~0x02000000)!=0x40000000)
+	if ((dsisr&~0x02000000)!=0x40000000)
 		return 0;
 	if (!vm_initialized)
 		return 0;
 
 	LWP_MutexLock(vm_mutex);
 
-	DAR &= ~0xFFF;
-	virt_index = (vm_page*)DAR - VM_Base;
+	dar &= ~0xFFF;
+	virt_index = (vm_page*)dar - VM_Base;
 
 	// The new PTE must fit in its PTEG pair: if that is full, replace a page
 	//   mapped through it rather than the oldest page

@@ -1554,6 +1554,12 @@ void init_blocks()
 	invalid_code_set(i, 1);
 	blocks_set(i, NULL);
      }
+#ifdef PPC_DYNAREC
+   {
+      extern void jump_cache_flush(void);
+      jump_cache_flush();
+   }
+#endif
 #ifndef PPC_DYNAREC
    blocks[0xa4000000>>12] = malloc(sizeof(precomp_block));
    blocks[0xa4000000>>12]->code = NULL;

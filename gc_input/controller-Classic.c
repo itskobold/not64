@@ -107,8 +107,6 @@ static int checkType(int Control, int type){
 
 	switch(expType){
 	case WPAD_EXP_NONE:
-		controller_Wiimote.available[Control] = 1;
-		break;
 	case WPAD_EXP_NUNCHUK:
 		controller_WiimoteNunchuk.available[Control] = 1;
 		break;

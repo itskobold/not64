@@ -178,10 +178,14 @@ int ROMCache_load(fileBrowser_file* file)
 			if (bytes_read < 0)
 				return ROM_CACHE_ERROR_READ;
 		} else {
-			unsigned int want = rom_length - i < 32*KB ? rom_length - i : 32*KB;
-			bytes_read = romFile_readFile(file, ROMCache + i, want);
+			// When VM is active (ROMTooBig), ROMCache is a 0x7xxxxxxx virtual
+			// address that IOS/USB/SD DMA cannot translate: read into MEM1 buf
+			// and copy into ROMCache so the CPU faults pages in cleanly.
+			unsigned int want = rom_length - i < sizeof(buf) ? rom_length - i : sizeof(buf);
+			bytes_read = romFile_readFile(file, buf, want);
 			if (bytes_read <= 0) // error, or the file ended early
 				return ROM_CACHE_ERROR_READ;
+			memcpy(ROMCache + i, buf, bytes_read);
 		}
 		
 		if (!swap_checked && i + bytes_read >= 4) {

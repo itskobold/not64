@@ -28,6 +28,9 @@
 
 #include <string.h>
 #include "MIPS-to-PPC.h"
+#ifdef DOLPHIN_LOG
+#include "../../main/dolphin_log.h"
+#endif
 #include "Register-Cache.h"
 #include "Interpreter.h"
 #include "Wrappers.h"
@@ -43,9 +46,10 @@ static void genCallInterp(MIPS_instr);
 #define JUMPTO_OFF  1
 #define JUMPTO_ADDR 2
 #define JUMPTO_REG_SIZE  2
-#define JUMPTO_OFF_SIZE  11
-#define JUMPTO_ADDR_SIZE 11
+#define JUMPTO_OFF_SIZE  8
+#define JUMPTO_ADDR_SIZE 8
 static void genJumpTo(unsigned int loc, unsigned int type);
+static void genJumpIndirect(void);
 static void genUpdateCount(int checkCount);
 static void genCheckFP(void);
 static void genCallDynaMem(memType type, int count, int _rs, int _rt, short immed);
@@ -174,6 +178,126 @@ static void genCmpi64(int cr, int _ra, short immed){
 	}
 }
 
+#ifdef USE_EXPANSION
+#define IDLE_RDRAM_MASK 0xDF800000 // KSEG0 or KSEG1, below 8 MB
+#else
+#define IDLE_RDRAM_MASK 0xDFC00000 // 4 MB
+#endif
+#define IDLE_MAX_BODY   8
+#define IDLE_MAX_CHECKS 4
+/* Whether the backward branch being compiled (to offset instructions from
+   it) closes a loop that only waits: polls memory until an interrupt changes
+   it. Once such a loop has gone round, each further time round computes the
+   same values and takes the branch again until the next interrupt (memory
+   only changes then: DMA and RSP tasks run when they start), so the branch
+   can skip Count to that interrupt instead of spinning.
+   The body (and the delay slot) may hold only loads and pure ALU operations,
+   and read no register the loop writes before writing it. The loads must
+   read RDRAM (other memory may change with Count): an address known now is
+   checked here; one from a register the loop doesn't write is checked at run
+   time, and its base register and offset are returned in bases and imms.
+   Returns how many of those there are, or -1 if this isn't an idle loop. */
+static int idle_loop_checks(int offset, int bases[IDLE_MAX_CHECKS],
+                            short imms[IDLE_MAX_CHECKS]){
+	MIPS_instr body[IDLE_MAX_BODY+2];
+	int n = 0, i, nchecks = 0;
+	if(offset >= 0 || offset < -IDLE_MAX_BODY-1) return -1;
+	// The body, then the branch, then its delay slot (branch() is called
+	//   with the delay slot already taken: it is the current instruction,
+	//   and offset is from it)
+	for(i=offset; i<=0; ++i)
+		if(!get_src_rel(i, &body[n++])) return -1;
+	// If code can branch into the middle of the loop (past the header), the
+	//   first iteration may reach this branch without having loaded the polled
+	//   memory yet: don't skip Count before the loop body has run
+	for(i=offset+1; i<=0; ++i)
+		if(is_j_dst(i)) return -1;
+
+	unsigned int written = 0;   // Registers the loop writes
+	for(i=0; i<n; ++i){
+		MIPS_instr mips = body[i];
+		int op = MIPS_GET_OPCODE(mips);
+		if(i == n-2) continue; // The branch writes nothing
+		if(op == MIPS_OPCODE_R){
+			switch(MIPS_GET_FUNC(mips)){
+			case 0: case 2: case 3:            // SLL, SRL, SRA
+			case 33: case 35: case 36: case 37: // ADDU, SUBU, AND, OR
+			case 38: case 39: case 42: case 43: // XOR, NOR, SLT, SLTU
+				written |= 1 << MIPS_GET_RD(mips);
+				break;
+			default: return -1;
+			}
+		} else switch(op){
+			case MIPS_OPCODE_ADDIU: case MIPS_OPCODE_SLTI: case MIPS_OPCODE_SLTIU:
+			case MIPS_OPCODE_ANDI: case MIPS_OPCODE_ORI: case MIPS_OPCODE_XORI:
+			case MIPS_OPCODE_LUI:
+			case MIPS_OPCODE_LB: case MIPS_OPCODE_LBU: case MIPS_OPCODE_LH:
+			case MIPS_OPCODE_LHU: case MIPS_OPCODE_LW: case MIPS_OPCODE_LWU:
+				written |= 1 << MIPS_GET_RT(mips);
+				break;
+			default: return -1;
+		}
+	}
+	written &= ~1; // r0 stays 0
+
+	// In execution order: every register read is either one the loop
+	//   doesn't write, or was written earlier in this time round
+	unsigned int done = 0, known = 1; // known: holds a constant (in kval)
+	unsigned int kval[32];
+	kval[0] = 0;
+	for(i=0; i<n; ++i){
+		MIPS_instr mips = body[i];
+		int op = MIPS_GET_OPCODE(mips);
+		int rs = MIPS_GET_RS(mips), rt = MIPS_GET_RT(mips), rd = MIPS_GET_RD(mips);
+		unsigned int reads = 0;
+		int dst = -1;
+		if(i == n-2){
+			// The branch: BEQ, BNE read rs and rt; the others rs
+			reads = (1 << rs) | ((op == MIPS_OPCODE_BEQ || op == MIPS_OPCODE_BNE) ? 1 << rt : 0);
+		} else if(op == MIPS_OPCODE_R){
+			int f = MIPS_GET_FUNC(mips);
+			reads = (f <= 3) ? 1 << rt : (1 << rs) | (1 << rt);
+			dst = rd;
+		} else if(op == MIPS_OPCODE_LUI){
+			dst = rt;
+		} else {
+			reads = 1 << rs;
+			dst = rt;
+		}
+		if(reads & written & ~done) return -1;
+
+		if(op >= MIPS_OPCODE_LB && op <= MIPS_OPCODE_LWU && i != n-2){
+			short imm = MIPS_GET_SIMMED(mips);
+			if(known & (1 << rs)){
+				unsigned int addr = kval[rs] + imm;
+				if((addr ^ 0x80000000) & IDLE_RDRAM_MASK) return -1;
+			} else if(written & (1 << rs)){
+				return -1; // An address computed in the loop: no
+			} else {
+				if(nchecks == IDLE_MAX_CHECKS) return -1;
+				bases[nchecks] = rs;
+				imms[nchecks++] = imm;
+			}
+			known &= ~(1 << dst);
+		} else if(dst >= 0){
+			// Track constants from LUI, ORI and ADDIU (for addresses)
+			if(op == MIPS_OPCODE_LUI){
+				kval[dst] = MIPS_GET_UIMMED(mips) << 16;
+				known |= 1 << dst;
+			} else if(op == MIPS_OPCODE_ORI && (known & (1 << rs))){
+				kval[dst] = kval[rs] | MIPS_GET_UIMMED(mips);
+				known |= 1 << dst;
+			} else if(op == MIPS_OPCODE_ADDIU && (known & (1 << rs))){
+				kval[dst] = kval[rs] + MIPS_GET_SIMMED(mips);
+				known |= 1 << dst;
+			} else known &= ~(1 << dst);
+		}
+		if(dst > 0) done |= 1 << dst;
+		known |= 1; kval[0] = 0;
+	}
+	return nchecks;
+}
+
 typedef enum { NONE=0, EQ, NE, LT, GT, LE, GE } condition;
 // Branch a certain offset (possibly conditionally, linking, or likely)
 //   offset: N64 instructions from current N64 instruction to branch
@@ -253,6 +377,50 @@ static int branch(short offset, condition cond, int link, int likely){
 
 	genUpdateCount(1); // Sets cr3 to (next_interupt ? Count)
 
+#if !defined(INTERPRET_BRANCH) && !defined(COMPARE_CORE)
+	// A loop that only waits for an interrupt: when it goes round, skip
+	//   Count to that interrupt and return it to the trampoline
+	int idle_bases[IDLE_MAX_CHECKS];
+	short idle_imms[IDLE_MAX_CHECKS];
+	int idle_checks = (!link && !likely && !is_j_out(offset, 0)) ?
+		idle_loop_checks(offset, idle_bases, idle_imms) : -1;
+	if(idle_checks >= 0){
+#ifdef DOLPHIN_LOG
+		dlog("idle loop at %08x (%d run-time checks)", get_src_pc(), idle_checks);
+#endif
+		int lbl_busy = new_label();
+		if(cond != NONE) gen_bc_label(nbo, bi, lbl_busy);
+		// Don't rewind Count if an interrupt is already due (cr3 = next_interupt ? Count)
+		gen_bc_label(0x04, CR3*4 + 1, lbl_busy); // ble cr3
+		// Every polled address it reads through a register is in RDRAM
+		for(int c=0; c<idle_checks; ++c){
+			GEN_LWZ(ppc, R4, SDAREL(reg) + idle_bases[c]*8+4, R13);
+			set_next_dst(ppc);
+			GEN_ADDI(ppc, R4, R4, idle_imms[c]);
+			set_next_dst(ppc);
+			GEN_XORIS(ppc, R4, R4, 0x8000);
+			set_next_dst(ppc);
+			GEN_ANDIS(ppc, R4, R4, IDLE_RDRAM_MASK >> 16);
+			set_next_dst(ppc);
+			gen_bc_label(0x04, 2, lbl_busy); // bne cr0
+		}
+		// Count = next_interupt
+		GEN_LWZ(ppc, R0, SDAREL(next_interupt), R13);
+		set_next_dst(ppc);
+		GEN_STW(ppc, R0, SDAREL(Count), R13);
+		set_next_dst(ppc);
+		// Return the loop's start to the trampoline, which takes the
+		//   interrupt
+		GEN_LIS(ppc, R3, (get_src_pc() + (offset<<2))>>16);
+		set_next_dst(ppc);
+		GEN_ORI(ppc, R3, R3, get_src_pc() + (offset<<2));
+		set_next_dst(ppc);
+		GEN_BLR(ppc, 0);
+		set_next_dst(ppc);
+		set_label(lbl_busy);
+	}
+#endif
+
 #ifndef INTERPRET_BRANCH
 	// If we're jumping out, we need to trampoline using genJumpTo
 	if(is_j_out(offset, 0)){
@@ -274,6 +442,11 @@ static int branch(short offset, condition cond, int link, int likely){
 		// If taking the interrupt, return to the trampoline
 		GEN_BLELR(ppc, CR3, 0);
 		set_next_dst(ppc);
+#ifndef COMPARE_CORE
+		// last_addr = the next instruction (genUpdateCount doesn't)
+		GEN_STW(ppc, R3, SDAREL(last_addr), R13);
+		set_next_dst(ppc);
+#endif
 
 #ifndef INTERPRET_BRANCH
 	} else {
@@ -2582,15 +2755,17 @@ static int JR(MIPS_instr mips){
 #ifdef COMPARE_CORE
 	GEN_LI(ppc, R4, 1);
 	set_next_dst(ppc);
-#endif
 	genUpdateCount(0);
 
 	invalidateRegisters();
 
-#ifdef INTERPRET_JR
 	genJumpTo(SDAREL(local_rs32), JUMPTO_REG);
-#else // INTERPRET_JR
-	// TODO: jr
+#else
+	genUpdateCount(1); // Sets cr3 to (next_interupt ? Count)
+
+	invalidateRegisters();
+
+	genJumpIndirect();
 #endif
 
 	// Let's still recompile the delay slot in place in case its branched to
@@ -2626,8 +2801,10 @@ static int JALR(MIPS_instr mips){
 #ifdef COMPARE_CORE
 	GEN_LI(ppc, R4, 1);
 	set_next_dst(ppc);
-#endif
 	genUpdateCount(0);
+#else
+	genUpdateCount(1); // Sets cr3 to (next_interupt ? Count)
+#endif
 
 	// Set LR to next instruction
 	int rd = mapRegisterNew( MIPS_GET_RD(mips), 1 );
@@ -2640,10 +2817,10 @@ static int JALR(MIPS_instr mips){
 
 	flushRegisters();
 
-#ifdef INTERPRET_JALR
+#ifdef COMPARE_CORE
 	genJumpTo(SDAREL(local_rs32), JUMPTO_REG);
-#else // INTERPRET_JALR
-	// TODO: jalr
+#else
+	genJumpIndirect();
 #endif
 
 	// Let's still recompile the delay slot in place in case its branched to
@@ -5418,17 +5595,12 @@ static void genJumpTo(unsigned int loc, unsigned int type){
 		loc <<= 2;
 		if(type == JUMPTO_OFF) loc += get_src_pc();
 		else loc |= get_src_pc() & 0xf0000000;
-		// Create space to load destination func*
+		// Create space to load destination func* (JUMPTO_LINK_BACK)
 		set_next_dst(PPC_NOP);
 		set_next_dst(PPC_NOP);
-		// Make this function the LRU
-		GEN_LWZ(ppc, DYNAREG_TEMP, SDAREL(nextLRU), R13);
-		set_next_dst(ppc);
-		GEN_STW(ppc, DYNAREG_TEMP, offsetof(PowerPC_func, lru), DYNAREG_FUNC);
-		set_next_dst(ppc);
-		GEN_ADDI(ppc, R0, DYNAREG_TEMP, 1);
-		set_next_dst(ppc);
-		GEN_STW(ppc, R0, SDAREL(nextLRU), R13);
+		// Mark this function used, for the code cache's eviction (r30 is
+		//   never 0)
+		GEN_STW(ppc, DYNAREG_FUNC, offsetof(PowerPC_func, referenced), DYNAREG_FUNC);
 		set_next_dst(ppc);
 		// Load the address as the return value
 		GEN_LIS(ppc, R3, loc >> 16);
@@ -5446,49 +5618,92 @@ static void genJumpTo(unsigned int loc, unsigned int type){
 	}
 }
 
+// Jumps to the address in local_rs32 (JR, JALR), after genUpdateCount(1) and
+//   with every register flushed. The address is looked up in the jump cache:
+//   on a hit this jumps straight to its code; on a miss, or when an interrupt
+//   is due, it returns the address to the trampoline (dynarec()).
+static void genJumpIndirect(void){
+	PowerPC_instr ppc;
+	// r3 = the destination
+	GEN_LWZ(ppc, R3, SDAREL(local_rs32), R13);
+	set_next_dst(ppc);
+	// if(next_interupt <= Count) return
+	GEN_BLELR(ppc, CR3, 0);
+	set_next_dst(ppc);
+	// r4 = &jump_cache[(r3 >> 2) % JUMP_CACHE_SIZE]: 16-byte entries
+	GEN_LIS(ppc, R4, extractUpper16(jump_cache));
+	set_next_dst(ppc);
+	GEN_ADDI(ppc, R4, R4, extractLower16(jump_cache));
+	set_next_dst(ppc);
+	GEN_RLWINM(ppc, R5, R3, 2, 32-2-12-2, 31-4);
+	set_next_dst(ppc);
+	GEN_LWZUX(ppc, R0, R4, R5);
+	set_next_dst(ppc);
+	// Not cached: return
+	GEN_CMPL(ppc, CR0, R0, R3);
+	set_next_dst(ppc);
+	GEN_BNELR(ppc, CR0, 0);
+	set_next_dst(ppc);
+	// The code and its func
+	GEN_LWZ(ppc, R0, offsetof(JumpCacheEntry, code), R4);
+	set_next_dst(ppc);
+	GEN_LWZ(ppc, DYNAREG_FUNC, offsetof(JumpCacheEntry, func), R4);
+	set_next_dst(ppc);
+	GEN_MTCTR(ppc, R0);
+	set_next_dst(ppc);
+	// last_addr = the destination, as on entry from the trampoline
+	GEN_STW(ppc, R3, SDAREL(last_addr), R13);
+	set_next_dst(ppc);
+	GEN_BCTR(ppc);
+	set_next_dst(ppc);
+}
+
 // Updates Count, and sets cr3 to (next_interupt ? Count)
 static void genUpdateCount(int checkCount){
 	PowerPC_instr ppc = NEW_PPC_INSTR();
 #ifndef COMPARE_CORE
-	// Dynarec inlined code equivalent:
-	// lis    r2,  pc >> 16
-	GEN_LIS(ppc, DYNAREG_TEMP, (get_src_pc()+4)>>16);
-	set_next_dst(ppc);
-	// lwz    r0,  0(&last_addr)     // r0 = last_addr
+	/* Count += ((pc - last_addr) >> 2) * count_per_op, with pc known now:
+	   Count = Count - (last_addr >> 2) * count_per_op + (pc >> 2) * count_per_op
+	   (both are multiples of 4). The caller sets last_addr on every path
+	   onwards (the destination or the next instruction): this doesn't. */
+	unsigned int pc = get_src_pc()+4;
+	unsigned int k;
+	// r0 = last_addr, r28 = Count
 	GEN_LWZ(ppc, R0, SDAREL(last_addr), R13);
 	set_next_dst(ppc);
-	// ori    r2,  r2,  pc & 0xffff  // r2 = pc
-	GEN_ORI(ppc, DYNAREG_TEMP, DYNAREG_TEMP, get_src_pc()+4);
-	set_next_dst(ppc);
-	// stw    r2,  0(&last_addr)     // last_addr = pc
-	GEN_STW(ppc, DYNAREG_TEMP, SDAREL(last_addr), R13);
-	set_next_dst(ppc);
-	// subf   r0,  r0,  r2           // r0 = pc - last_addr
-	GEN_SUBF(ppc, R0, R0, DYNAREG_TEMP);
-	set_next_dst(ppc);
-	// lwz    r2,  9*4(reg_cop0)     // r2 = Count
 	GEN_LWZ(ppc, DYNAREG_TEMP, SDAREL(Count), R13);
 	set_next_dst(ppc);
-	// srwi r0, r0, 2                // r0 = (pc - last_addr) >> 2
-	GEN_SRWI(ppc, R0, R0, 2);
+	if(count_per_op == 1 || count_per_op == 2 || count_per_op == 4){
+		int shift = count_per_op == 1 ? 2 : count_per_op == 2 ? 1 : 0;
+		if(shift){
+			GEN_SRWI(ppc, R0, R0, shift);
+			set_next_dst(ppc);
+		}
+		k = pc >> shift;
+	} else {
+		GEN_SRWI(ppc, R0, R0, 2);
+		set_next_dst(ppc);
+		GEN_MULLI(ppc, R0, R0, count_per_op);
+		set_next_dst(ppc);
+		k = (pc >> 2) * count_per_op;
+	}
+	GEN_SUBF(ppc, DYNAREG_TEMP, R0, DYNAREG_TEMP);
 	set_next_dst(ppc);
-	// mulli r0, r0, count_per_op    // r0 *= count_per_op
-	GEN_MULLI(ppc, R0, R0, count_per_op);
-	set_next_dst(ppc);
-	// add    r0,  r0,  r2           // r0 += Count
-	GEN_ADD(ppc, R0, R0, DYNAREG_TEMP);
-	set_next_dst(ppc);
-	if(checkCount){
-		// lwz    r2,  0(&next_interupt) // r2 = next_interupt
-		GEN_LWZ(ppc, DYNAREG_TEMP, SDAREL(next_interupt), R13);
+	if(((k >> 16) + ((k >> 15) & 1)) & 0xFFFF){
+		GEN_ADDIS(ppc, DYNAREG_TEMP, DYNAREG_TEMP, (k >> 16) + ((k >> 15) & 1));
 		set_next_dst(ppc);
 	}
-	// stw    r0,  9*4(reg_cop0)    // Count = r0
-	GEN_STW(ppc, R0, SDAREL(Count), R13);
+	if(k & 0xFFFF){
+		GEN_ADDI(ppc, DYNAREG_TEMP, DYNAREG_TEMP, (short)(k & 0xFFFF));
+		set_next_dst(ppc);
+	}
+	GEN_STW(ppc, DYNAREG_TEMP, SDAREL(Count), R13);
 	set_next_dst(ppc);
 	if(checkCount){
-		// cmpl   cr3,  r2,  r0  // cr3 = next_interupt ? Count
-		GEN_CMPL(ppc, CR3, DYNAREG_TEMP, R0);
+		// cr3 = next_interupt ? Count
+		GEN_LWZ(ppc, R0, SDAREL(next_interupt), R13);
+		set_next_dst(ppc);
+		GEN_CMPL(ppc, CR3, R0, DYNAREG_TEMP);
 		set_next_dst(ppc);
 	}
 #else
@@ -5577,19 +5792,76 @@ static int memSpan(memType type, int count){
 	}
 }
 
-// A store to a run-time address (in r3) of span bytes may have overwritten
-//   recompiled code: free it. The register cache is flushed.
+// Branch conditions for gen_bc_label: bo, then bi for a CR field
+#define BC_EQ(cr) 0x0c, ((cr)*4+2)
+#define BC_NE(cr) 0x04, ((cr)*4+2)
+#define BC_GT(cr) 0x0c, ((cr)*4+1)
+#ifdef USE_EXPANSION
+#define RDRAM_MASK_HI 0xFF80 // 8 MB
+#else
+#define RDRAM_MASK_HI 0xFFC0 // 4 MB
+#endif
+
+// A store of span bytes to a run-time RDRAM address (in r3, KSEG0 or KSEG1,
+//   so on the fast path) may have overwritten recompiled code: free it. Only
+//   calls out (out of line) when the page holds code, and keeps the register
+//   cache.
 static void genCheckMemory(int span){
 	PowerPC_instr ppc;
-	flushRegisters();
-	GEN_LI(ppc, R4, span);
+#ifdef HW_RVL
+	// invalid_code[KSEG0 page] is nonzero while the page has no code (it is
+	//   cleared for the KSEG0 page whichever alias the code was compiled from)
+	char* inv = (char*)INVCODE_LO + (0x80000000 >> 12);
+	int call = new_label(), done = new_label();
+	GEN_LIS(ppc, DYNAREG_TEMP, extractUpper16(inv));
 	set_next_dst(ppc);
-	GEN_B(ppc, add_jump(&invalidate_range, 1, 1), 0, 1);
+	GEN_ADDI(ppc, DYNAREG_TEMP, DYNAREG_TEMP, extractLower16(inv));
+	set_next_dst(ppc);
+	if(span > 1){
+		// The last byte may be on the next page
+		GEN_ADDI(ppc, R0, R3, span - 1);
+		set_next_dst(ppc);
+		GEN_RLWINM(ppc, R0, R0, 20, 21, 31);
+		set_next_dst(ppc);
+		GEN_LBZX(ppc, R0, DYNAREG_TEMP, R0);
+		set_next_dst(ppc);
+		GEN_CMPI(ppc, CR0, R0, 0);
+		set_next_dst(ppc);
+		gen_bc_label(BC_EQ(CR0), call);
+	}
+	GEN_RLWINM(ppc, R0, R3, 20, 21, 31);
+	set_next_dst(ppc);
+	GEN_LBZX(ppc, R0, DYNAREG_TEMP, R0);
+	set_next_dst(ppc);
+	GEN_CMPI(ppc, CR0, R0, 0);
+	set_next_dst(ppc);
+	gen_bc_label(BC_EQ(CR0), call);
+	set_label(done);
+
+	cold_begin();
+	set_label(call);
+	// The span goes in DYNAREG_TEMP: r4 may hold a cached MIPS register
+	GEN_LI(ppc, DYNAREG_TEMP, span);
+	set_next_dst(ppc);
+	// Saves and restores the volatile registers around invalidate_range
+	GEN_B(ppc, add_jump(&dyna_invalidate_saveall, 1, 1), 0, 1);
 	set_next_dst(ppc);
 	GEN_LWZ(ppc, R0, DYNAOFF_LR, R1);
 	set_next_dst(ppc);
 	GEN_MTLR(ppc, R0);
 	set_next_dst(ppc);
+	gen_b_label(done);
+	cold_end();
+#else
+	GEN_LI(ppc, DYNAREG_TEMP, span);
+	set_next_dst(ppc);
+	GEN_B(ppc, add_jump(&dyna_invalidate_saveall, 1, 1), 0, 1);
+	set_next_dst(ppc);
+	GEN_LWZ(ppc, R0, DYNAOFF_LR, R1);
+	set_next_dst(ppc);
+	GEN_MTLR(ppc, R0);
+	set_next_dst(ppc);
+#endif
 }
 
 // The same for a store to a constant address (also in r3): only calls out
@@ -5638,6 +5910,91 @@ static void genCheckMemoryConst(unsigned int constant, int span){
 	else genCheckMemory(memSpan(type, count)); \
 }
 
+// Calls dyna_mem for the address in r3 (registers already in memory), and
+//   returns to the trampoline if the PC changed (an exception)
+static void genDynaMemCall(memType type, int count, int _rt){
+	PowerPC_instr ppc;
+	GEN_LI(ppc, R4, _rt);
+	set_next_dst(ppc);
+	// count passed as arg 3
+	GEN_LI(ppc, R5, count);
+	set_next_dst(ppc);
+	// Pass PC as arg 5 (upper half)
+	GEN_LIS(ppc, R7, (get_src_pc()+4)>>16);
+	set_next_dst(ppc);
+	// type passed as arg 4
+	GEN_LI(ppc, R6, type);
+	set_next_dst(ppc);
+	// Lower half of PC
+	GEN_ORI(ppc, R7, R7, get_src_pc()+4);
+	set_next_dst(ppc);
+	// isDelaySlot as arg 6
+	GEN_LI(ppc, R8, isDelaySlot);
+	set_next_dst(ppc);
+	// call dyna_mem
+	GEN_B(ppc, add_jump(&dyna_mem, 1, 1), 0, 1);
+	set_next_dst(ppc);
+	// Load old LR
+	GEN_LWZ(ppc, R0, DYNAOFF_LR, R1);
+	set_next_dst(ppc);
+	// Check whether we need to take an interrupt
+	GEN_CMPI(ppc, CR5, R3, 0);
+	set_next_dst(ppc);
+	// Restore LR
+	GEN_MTLR(ppc, R0);
+	set_next_dst(ppc);
+	// If so, return to trampoline
+	GEN_BNELR(ppc, CR5, 0);
+	set_next_dst(ppc);
+}
+
+#define DYNA_TLB_FASTPATH
+#ifdef DYNA_TLB_FASTPATH
+extern unsigned long *const tlb_LUT_r;
+extern unsigned long *const tlb_LUT_w;
+// The address in r3 isn't KSEG0 or KSEG1 RDRAM: if the TLB maps it to RDRAM,
+//   translate it (to KSEG0) and go back to the fast path; else go to slow.
+//   tlb_LUT_r/w[vpage] holds 0x80000000 | the physical page | 0xFFF, or 0.
+static void genTLBProbe(memType type, int count, int slow, int resume){
+	PowerPC_instr ppc;
+	unsigned long* lut = type >= MEM_SW ? tlb_LUT_w : tlb_LUT_r;
+	// KSEG0 and KSEG1 (bits 31..30 == 2) bypass the TLB on R4300
+	GEN_RLWINM(ppc, R0, R3, 2, 30, 31);
+	set_next_dst(ppc);
+	GEN_CMPLI(ppc, CR0, R0, 2);
+	set_next_dst(ppc);
+	gen_bc_label(BC_EQ(CR0), slow);
+	// r28 = lut[r3 >> 12]
+	GEN_RLWINM(ppc, DYNAREG_TEMP, R3, 22, 10, 29);
+	set_next_dst(ppc);
+	GEN_ADDIS(ppc, DYNAREG_TEMP, DYNAREG_TEMP, extractUpper16(lut));
+	set_next_dst(ppc);
+	GEN_LWZ(ppc, DYNAREG_TEMP, extractLower16(lut), DYNAREG_TEMP);
+	set_next_dst(ppc);
+	// Unmapped (0), or not RDRAM: slow
+	GEN_XORIS(ppc, R0, DYNAREG_TEMP, 0x8000);
+	set_next_dst(ppc);
+	GEN_ANDIS(ppc, R0, R0, RDRAM_MASK_HI);
+	set_next_dst(ppc);
+	gen_bc_label(BC_NE(CR0), slow);
+	int span = memSpan(type, count);
+	if(count > 1 || (span & (span - 1))){
+		// The last byte must be on the same page
+		GEN_RLWINM(ppc, R0, R3, 0, 20, 31);
+		set_next_dst(ppc);
+		GEN_CMPLI(ppc, CR0, R0, 0x1000 - span);
+		set_next_dst(ppc);
+		gen_bc_label(BC_GT(CR0), slow);
+	}
+	// r3 = the physical page | the offset
+	GEN_RLWIMI(ppc, DYNAREG_TEMP, R3, 0, 20, 31);
+	set_next_dst(ppc);
+	GEN_MR(ppc, R3, DYNAREG_TEMP);
+	set_next_dst(ppc);
+	gen_b_label(resume);
+}
+#endif
+
 static void genCallDynaMem(memType type, int count, int _rs, int _rt, short immed){
 	PowerPC_instr ppc;
 	int isPhysical = 1, isVirtual = 1, isUncached = 1;
@@ -5685,8 +6042,16 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 	if(type < MEM_SW)
 		isUncached = 0;
 
+#ifdef FASTMEM
+	// A run-time address with a fast path: the slow path goes out of line,
+	//   and the hot path keeps the register cache
+	int useCold = isPhysical && isVirtual;
+#else
+	int useCold = 0;
+#endif
+
 	int rs = mapRegister(_rs);
-	if(isVirtual) flushRegisters();
+	if(isVirtual && !useCold) flushRegisters();
 	mapRegisterFixed(R3);
 
 	if(immed || rs != R3){
@@ -5695,23 +6060,19 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 	}
 
 #ifdef FASTMEM
-	int to_slow_id, to_slow_id2 = -1;
-	PowerPC_instr* ts_preCall, * ts_preCall2 = NULL;
-	if(isPhysical && isVirtual){
-		// If base in physical memory
+	RegCacheSpill spill;
+	int lbl_tlb = -1, lbl_slow = -1, lbl_resume = -1;
+	if(useCold){
+		saveRegCacheSpill(&spill);
+		lbl_tlb = new_label();
+		lbl_slow = new_label();
+		lbl_resume = new_label();
+		// Not KSEG0 or KSEG1 RDRAM: try the TLB, out of line
 		GEN_XORIS(ppc, R0, R3, 0x8000);
 		set_next_dst(ppc);
-	#ifdef USE_EXPANSION
-		GEN_ANDIS(ppc, R0, R0, 0xDF80);
+		GEN_ANDIS(ppc, R0, R0, 0xDF00 | (RDRAM_MASK_HI & 0xFF));
 		set_next_dst(ppc);
-	#else
-		GEN_ANDIS(ppc, R0, R0, 0xDFC0);
-		set_next_dst(ppc);
-	#endif
-		to_slow_id = add_jump_special(0);
-		GEN_BNE(ppc, CR0, to_slow_id, 0, 0);
-		set_next_dst(ppc);
-		ts_preCall = get_curr_dst();
+		gen_bc_label(BC_NE(CR0), lbl_tlb);
 		// Several elements (or an unaligned one): the last byte must be in
 		//   RDRAM too
 		int span = memSpan(type, count);
@@ -5720,17 +6081,12 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 			set_next_dst(ppc);
 			GEN_XORIS(ppc, R0, R0, 0x8000);
 			set_next_dst(ppc);
-	#ifdef USE_EXPANSION
-			GEN_ANDIS(ppc, R0, R0, 0xDF80);
-	#else
-			GEN_ANDIS(ppc, R0, R0, 0xDFC0);
-	#endif
+			GEN_ANDIS(ppc, R0, R0, 0xDF00 | (RDRAM_MASK_HI & 0xFF));
 			set_next_dst(ppc);
-			to_slow_id2 = add_jump_special(0);
-			GEN_BNE(ppc, CR0, to_slow_id2, 0, 0);
-			set_next_dst(ppc);
-			ts_preCall2 = get_curr_dst();
+			gen_bc_label(BC_NE(CR0), lbl_slow);
 		}
+		// A TLB-mapped address comes back here, translated
+		set_label(lbl_resume);
 	}
 
 	if(isPhysical){
@@ -6905,15 +7261,9 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 				case MEM_SC:
 				case MEM_SCD:
 				{
-					// rt = llbit; if llbit, store rt. The code check
-					//   flushes the register cache: flush it before the
-					//   branch so that skipping the store leaves the
-					//   cache as the store path does (r3 stays fixed)
+					// rt = llbit; if llbit, store rt (the code check
+					//   keeps the register cache)
 					RegMapping rt;
-					if(isUncached){
-						flushRegisters();
-						mapRegisterFixed(R3);
-					}
 					if(type == MEM_SC){ rt.lo = mapRegister(_rt); rt.hi = -1; }
 					else rt = mapRegister64(_rt);
 					GEN_LWZ(ppc, R0, SDAREL(llbit), R13);
@@ -7108,20 +7458,27 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 		}
 	}
 
-	int not_fastmem_id;
-	PowerPC_instr* preCall;
-	if(isPhysical && isVirtual){
-		flushRegisters();
-		// Skip over else
-		not_fastmem_id = add_jump_special(1);
-		GEN_B(ppc, not_fastmem_id, 0, 0);
-		set_next_dst(ppc);
-		preCall = get_curr_dst();
+	if(useCold){
+		int join = new_label();
+		set_label(join);
 
-		int ts_callSize = get_curr_dst() - ts_preCall;
-		set_jump_special(to_slow_id, ts_callSize+1);
-		if(to_slow_id2 >= 0)
-			set_jump_special(to_slow_id2, get_curr_dst() - ts_preCall2 + 1);
+		cold_begin();
+		set_label(lbl_tlb);
+	#ifdef DYNA_TLB_FASTPATH
+		genTLBProbe(type, count, lbl_slow, lbl_resume);
+	#endif
+		set_label(lbl_slow);
+		// The registers dirty when the hot path branched here go to memory
+		//   for dyna_mem, which writes any result there: every register the
+		//   hot path holds at the join is loaded back from it
+		genSpillRegCache(&spill);
+		genDynaMemCall(type, count, _rt);
+		genReloadRegCache();
+		gen_b_label(join);
+		cold_end();
+
+		unmapRegisterTemp(R3);
+		return;
 	}
 #endif // FASTMEM
 
@@ -7130,47 +7487,9 @@ static void genCallDynaMem(memType type, int count, int _rs, int _rt, short imme
 		if((type != MEM_LWC1 && type != MEM_LDC1 && type < MEM_SW) || type == MEM_SC || type == MEM_SCD)
 			for(i = 0; i < count; i++)
 				invalidateConstant(_rt + i);
-
-		GEN_LI(ppc, R4, _rt);
-		set_next_dst(ppc);
-		// count passed as arg 3
-		GEN_LI(ppc, R5, count);
-		set_next_dst(ppc);
-		// Pass PC as arg 5 (upper half)
-		GEN_LIS(ppc, R7, (get_src_pc()+4)>>16);
-		set_next_dst(ppc);
-		// type passed as arg 4
-		GEN_LI(ppc, R6, type);
-		set_next_dst(ppc);
-		// Lower half of PC
-		GEN_ORI(ppc, R7, R7, get_src_pc()+4);
-		set_next_dst(ppc);
-		// isDelaySlot as arg 6
-		GEN_LI(ppc, R8, isDelaySlot);
-		set_next_dst(ppc);
-		// call dyna_mem
-		GEN_B(ppc, add_jump(&dyna_mem, 1, 1), 0, 1);
-		set_next_dst(ppc);
-		// Load old LR
-		GEN_LWZ(ppc, R0, DYNAOFF_LR, R1);
-		set_next_dst(ppc);
-		// Check whether we need to take an interrupt
-		GEN_CMPI(ppc, CR5, R3, 0);
-		set_next_dst(ppc);
-		// Restore LR
-		GEN_MTLR(ppc, R0);
-		set_next_dst(ppc);
-		// If so, return to trampoline
-		GEN_BNELR(ppc, CR5, 0);
-		set_next_dst(ppc);
-	}
-
-#ifdef FASTMEM
-	if(isPhysical && isVirtual){
-		int callSize = get_curr_dst() - preCall;
-		set_jump_special(not_fastmem_id, callSize+1);
-	}
-#endif
+		genDynaMemCall(type, count, _rt);
+	} else
+		unmapRegisterTemp(R3);
 }
 
 static int mips_is_jump(MIPS_instr instr){

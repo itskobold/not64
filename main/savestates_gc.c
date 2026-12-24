@@ -341,6 +341,12 @@ static int savestates_parse(gzFile f, int apply, int legacy)
     tlb_reset_asid();
     for (i=0; i<0x100000; i++)
       invalid_code_set(i, 1);
+#ifdef PPC_DYNAREC
+    {
+      extern void jump_cache_flush(void);
+      jump_cache_flush();
+    }
+#endif
   }
   if(!st_read(f, &interp_addr, 4, apply)) return 0;       //dynarec should be ok with just this
   if(!st_read(f, &next_interupt, 4, apply)) return 0;

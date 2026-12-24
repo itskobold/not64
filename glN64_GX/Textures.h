@@ -57,6 +57,8 @@ struct CachedTexture
 	u32		textureBytes;
 
 	CachedTexture	*lower, *higher;
+	CachedTexture	*hashNext;	// next in its bucket of the lookup table
+	u32		hashLinked;			// whether it is in the lookup table
 	u32		lastDList;
 
 	u32		frameBufferTexture;

@@ -17,6 +17,7 @@ extern "C" {
 
 void dlog_init(void);
 void dlog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+unsigned int dlog_vi_count(void);
 
 #ifdef __cplusplus
 }

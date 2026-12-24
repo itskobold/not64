@@ -81,6 +81,22 @@ void invalidateFPR(int fpr);
 void flushFPR(int fpr);
 
 
+// For a slow path that calls C out of line while the hot path keeps its
+//   registers: the dirty registers at the branch to it are recorded, then the
+//   slow path stores them (keeping the mappings), makes its call, and loads
+//   every register mapped where it rejoins the hot path.
+typedef struct {
+	int ngpr, nfpr;
+	struct { signed char gpr, hi, lo, sign; } gpr[34];
+	struct { signed char fpr, map, dbl; } fpr[32];
+} RegCacheSpill;
+// Record the dirty registers
+void saveRegCacheSpill(RegCacheSpill* spill);
+// Store the registers recorded
+void genSpillRegCache(const RegCacheSpill* spill);
+// Load every mapped register from memory
+void genReloadRegCache(void);
+
 // Unmap all registers, storing any dirty registers
 void flushRegisters(void);
 // Unmap all registers without storing any

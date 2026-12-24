@@ -128,7 +128,8 @@ OBJ_RSPHLEPPC	=rsp_hle-ppc/main.o \
 		rsp_hle-ppc/ucode2.o \
 		rsp_hle-ppc/ucode1.o
 
-OBJ_AUDIO	=gc_audio/main.o
+OBJ_AUDIO	=gc_audio/main.o \
+		gc_audio/stretch.o
 
 OBJ_GLN64_GX	=glN64_GX/glN64.o \
 		glN64_GX/Config_linux.o \
@@ -209,6 +210,9 @@ gc_input/main.o:		gc_input/input.c
 				$(CC) $(CFLAGS) -c -o $@ $<
 
 gc_audio/main.o:		gc_audio/audio.c
+				$(CC) $(CFLAGS) -c -o $@ $<
+
+gc_audio/stretch.o:		gc_audio/stretch.c
 				$(CC) $(CFLAGS) -c -o $@ $<
 
 glN64_GX/glN64.o:			glN64_GX/glN64.cpp

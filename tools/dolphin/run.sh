@@ -3,6 +3,8 @@
 # off. See tools/dolphin/README.md.
 #
 # Usage: tools/dolphin/run.sh [-d DOL] ROM SECONDS [Key=Value ...]
+#   env INPUT="600 610 START;900 910 A": button presses by VI (DOLPHIN_LOG builds)
+#   env DOLPHIN_ARGS="-C Dolphin.Core.AccurateCPUCache=True": more Dolphin options
 #   -d DOL        the build to run (default: wii64-glN64.dol in the repo root)
 #   ROM           an N64 ROM; copied to the virtual SD card's ROMS/N64 folder
 #   SECONDS       how long to run before Dolphin is closed
@@ -12,14 +14,22 @@
 # Environment:
 #   DOLPHIN             the Dolphin binary (default: the macOS app)
 #   NOT64_DOLPHIN_DIR   work folder (default: .dolphin in the repo root)
+#   OVERCLOCK           Dolphin's CPU clock multiplier (default 4.0). Use 1.0
+#                       to measure speed at a real Wii's clock
+#   DUMP_FRAMES         0 to skip dumping frames (default 1)
+#   DUMP_AUDIO          1 to dump the audio output to Dump/Audio (default 0)
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DOLPHIN="${DOLPHIN:-/Applications/Dolphin.app/Contents/MacOS/Dolphin}"
 WORK="${NOT64_DOLPHIN_DIR:-$REPO_ROOT/.dolphin}"
 DOL="$REPO_ROOT/wii64-glN64.dol"
+OVERCLOCK="${OVERCLOCK:-4.0}"
+DUMP_FRAMES="${DUMP_FRAMES:-1}"
+if [[ "$DUMP_FRAMES" == 1 ]]; then DUMP=True; else DUMP=False; fi
+if [[ "${DUMP_AUDIO:-0}" == 1 ]]; then DUMPA=True; else DUMPA=False; fi
 
-usage() { sed -n '2,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 while getopts "d:h" opt; do
 	case "$opt" in
@@ -63,6 +73,13 @@ done
 	echo "rompath = \"sd:/ROMS/N64/$ROM_NAME\""
 } > "$SD/not64/settings.cfg"
 
+# Scripted input (DOLPHIN_LOG builds): INPUT="FROM TO BUTTON...;..." becomes
+#   sd:/not64/input.txt, player 1's only input (see gc_input/input.c)
+rm -f "$SD/not64/input.txt"
+if [[ -n "${INPUT:-}" ]]; then
+	tr ';' '\n' <<< "$INPUT" > "$SD/not64/input.txt"
+fi
+
 # Dolphin's settings, rewritten each run. The SD card is synced from $SD.
 #   EFBToTextureEnable = False: EFB copies must reach emulated RAM, as they do
 #   on a Wii (the framebuffer copy back to RDRAM reads them with the CPU)
@@ -98,6 +115,9 @@ WriteToWindow = False
 OSREPORT = True
 OSREPORT_HLE = True
 BOOT = True
+VIDEO = True
+COMMANDPROCESSOR = True
+GPFIFO = True
 EOF
 
 rm -rf "$USER_DIR/Dump" "$USER_DIR/Logs"
@@ -105,10 +125,12 @@ rm -rf "$USER_DIR/Dump" "$USER_DIR/Logs"
 # MMU on: games that use the TLB (GoldenEye) need it. The 4x overclock lets
 #   the emulator run at full speed while every frame is dumped
 "$DOLPHIN" -u "$USER_DIR" -b -e "$DOL" \
-	-C Dolphin.Movie.DumpFrames=True -C Dolphin.Movie.DumpFramesSilent=True \
-	-C Dolphin.Core.OverclockEnable=True -C Dolphin.Core.Overclock=4.0 \
+	-C Dolphin.Movie.DumpFrames=$DUMP -C Dolphin.Movie.DumpFramesSilent=True \
+	-C Dolphin.Core.OverclockEnable=True -C Dolphin.Core.Overclock=$OVERCLOCK \
 	-C Dolphin.Core.MMU=True \
 	-C "Dolphin.DSP.Backend=No Audio Output" -C Dolphin.DSP.Volume=0 \
+	-C Dolphin.DSP.DumpAudio=$DUMPA -C Dolphin.DSP.DumpAudioSilent=True \
+	${DOLPHIN_ARGS:-} \
 	> "$WORK/dolphin-out.txt" 2>&1 &
 PID=$!
 sleep "$SECS"

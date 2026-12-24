@@ -32,8 +32,24 @@
 #endif // __GX__
 #include "Debug.h"
 #include "gDP.h"
+#ifdef DOLPHIN_LOG
+#include "../main/dolphin_log.h"
+#endif
 
 CombinerInfo combiner;
+
+// Compiled combiners, by mux and key, chained through left
+#define COMBINER_HASH_SIZE 256
+static CachedCombiner *combinerHash[COMBINER_HASH_SIZE];
+
+static inline u32 Combiner_Hash( u64 mux, u32 key )
+{
+	u32 h = (u32)mux ^ (u32)(mux >> 32) ^ key;
+	h ^= h >> 16;
+	h *= 0x7feb352d;
+	h ^= h >> 15;
+	return h & (COMBINER_HASH_SIZE - 1);
+}
 
 void Combiner_Init()
 {
@@ -70,6 +86,9 @@ void Combiner_Init()
 #endif // __GX__
 	}
 	combiner.root = NULL;
+	combiner.current = NULL;
+	for (int i = 0; i < COMBINER_HASH_SIZE; i++)
+		combinerHash[i] = NULL;
 }
 
 void Combiner_UpdateCombineColors()
@@ -371,6 +390,11 @@ CachedCombiner *Combiner_Compile( u64 mux )
 #endif // __GX__
 	}
 
+#if defined(DOLPHIN_LOG) && defined(__GX__)
+	dlog( "combiner %08x%08x cyc%d tev %d", (u32)(mux >> 32), (u32)mux, numCycles,
+	      ((TEVCombiner*)cached->compiled)->numTevStages );
+#endif
+
 #if 0 //def DBGCOMBINE
 //	if (mux2 == 0xfffff9fc) 
 //	{
@@ -396,20 +420,24 @@ CachedCombiner *Combiner_Compile( u64 mux )
 
 void Combiner_DeleteCombiner( CachedCombiner *combiner )
 {
-	if (combiner->left) Combiner_DeleteCombiner( combiner->left );
-	if (combiner->right) Combiner_DeleteCombiner( combiner->right );
-
-	free( combiner->compiled );
-	free( combiner );
+	while (combiner)
+	{
+		CachedCombiner *next = combiner->left;
+		free( combiner->compiled );
+		free( combiner );
+		combiner = next;
+	}
 }
 
 void Combiner_Destroy()
 {
-	if (combiner.root)
+	for (int i = 0; i < COMBINER_HASH_SIZE; i++)
 	{
-		Combiner_DeleteCombiner( combiner.root );
-		combiner.root = NULL;
+		Combiner_DeleteCombiner( combinerHash[i] );
+		combinerHash[i] = NULL;
 	}
+	combiner.root = NULL;
+	combiner.current = NULL;
 
 #ifndef __GX__
 	for (int i = 0; i < OGL.maxTextureUnits; i++)
@@ -458,47 +486,25 @@ DWORD64 Combiner_EncodeCombineMode( WORD saRGB0, WORD sbRGB0, WORD mRGB0, WORD a
 			((DWORD64)ACEncodeA[saA1] << 21) | ((DWORD64)ACEncodeB[sbA1] <<  3) | ((DWORD64)ACEncodeC[mA1] << 18) | ((DWORD64)ACEncodeD[aA1]     ));
 }
 
-// Order of the combiner cache: by mux, then by the modes it was compiled for
-static inline int Combiner_CompareKey( u64 mux, u32 key, CachedCombiner *c )
-{
-	if (mux != c->combine.mux)
-		return (mux < c->combine.mux) ? -1 : 1;
-	if (key != c->key)
-		return (key < c->key) ? -1 : 1;
-	return 0;
-}
-
 void Combiner_SelectCombine( u64 mux )
 {
-	CachedCombiner *current = combiner.root;
-	CachedCombiner *parent = current;
 	// The same mux compiles differently in 1 and 2 cycle mode
 	u32 key = (gDP.otherMode.cycleType == G_CYC_2CYCLE) ? COMBINER_KEY_2CYCLE : 0;
-	int cmp = 0;
+	CachedCombiner *current = combiner.current;
 
-	while (current)
+	if (!current || current->combine.mux != mux || current->key != key)
 	{
-		parent = current;
+		CachedCombiner **bucket = &combinerHash[Combiner_Hash( mux, key )];
+		for (current = *bucket; current; current = current->left)
+			if (current->combine.mux == mux && current->key == key)
+				break;
 
-		cmp = Combiner_CompareKey( mux, key, current );
-		if (cmp == 0)
-			break;
-		else if (cmp < 0)
-			current = current->left;
-		else
-			current = current->right;
-	}
-
-	if (current == NULL)
-	{
-		current = Combiner_Compile( mux );
-
-		if (parent == NULL)
-			combiner.root = current;
-		else if (cmp < 0)
-			parent->left = current;
-		else
-			parent->right = current;
+		if (current == NULL)
+		{
+			current = Combiner_Compile( mux );
+			current->left = *bucket;
+			*bucket = current;
+		}
 	}
 
 	combiner.current = current;

@@ -10,6 +10,9 @@
 #include "timers.h"
 #include "../r4300/r4300.h"
 #include "../gui/DEBUG.h"
+#ifdef DOLPHIN_LOG
+#include "dolphin_log.h"
+#endif
 
 timers Timers = {0.0, 0.0, 0, 1, 0, 100};
 float VILimit = 60.0;
@@ -69,6 +72,22 @@ static inline u64 now_us(void) {
 	return ticks_to_microsecs(gettime());
 }
 
+#ifdef DOLPHIN_LOG
+// Benchmark for the Dolphin harness: the Wii time taken to reach every 300th
+//   VI since the game started, and the frames drawn by then
+static unsigned int bench_vis, bench_frames;
+// VIs since the game started (gc_input's scripted input goes by it)
+unsigned int dlog_vi_count(void) { return bench_vis; }
+static void bench_tick(void) {
+	static u64 start;
+	u64 now = now_us();
+	if (!start) start = now;
+	if (bench_vis % 300 == 0)
+		dlog("BENCH vi=%u ms=%u frames=%u", bench_vis,
+		     (unsigned int)((now - start) / 1000), bench_frames);
+}
+#endif
+
 void new_frame(void) {
 	u64 CurrentFPSTime;
 	static u64 CounterTime;
@@ -81,6 +100,9 @@ void new_frame(void) {
 	}
 	
 	//if (!Config.showFPS) return;
+#ifdef DOLPHIN_LOG
+	bench_frames++;
+#endif
 	Fps_Counter++;
 	Timers.frameDrawn = 1;
 	
@@ -120,6 +142,10 @@ void new_vi(void) {
 	start_section(IDLE_SECTION);
 //	if ( (!Config.showVIS) && (!Config.limitFps) ) return;
 	VI_Counter++;
+#ifdef DOLPHIN_LOG
+	bench_vis++;
+	bench_tick();
+#endif
 
 	CurrentFPSTime = now_us();
 

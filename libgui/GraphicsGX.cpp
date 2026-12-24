@@ -19,6 +19,7 @@
 **/
 
 #include <math.h>
+#include <ogc/libversion.h>
 #include "GraphicsGX.h"
 #include "../main/wii64config.h"
 
@@ -41,7 +42,9 @@ static GXRModeObj TVPal288DsAaScale =
 	640,			// viWidth
 	576,			// viHeight
 	VI_XFBMODE_SF,  // xfbMode
-	GX_FALSE,	   // rgb (devkitPro libogc's GXRModeObj has it, libogc-rice's doesn't)
+#if _V_MAJOR_ < 3
+	GX_FALSE,	   // rgb (libogc 2.x GXRModeObj has it; libogc 3.x / libogc-rice don't)
+#endif
 	GX_FALSE,	   // field_rendering
 	GX_TRUE,		// aa
 

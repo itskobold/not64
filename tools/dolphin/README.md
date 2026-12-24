@@ -56,6 +56,45 @@ under `#ifdef DOLPHIN_LOG`, and keep the output small: log one display list
 (count them in `RSP_ProcessDList`), or the first few hits of a condition.
 Heavy logging slows emulation and shifts timing.
 
+## Pressing buttons, and other Dolphin options
+
+A `DOLPHIN_LOG=1` build can play scripted input: `INPUT` lists presses as
+`FROM TO BUTTON...`, in VIs since the game started, separated by `;`. While a
+script is given it is player 1's only input. Buttons: `A B Z START L R UP DOWN
+LEFT RIGHT CU CD CL CR`, and `X=n`, `Y=n` for the stick.
+
+```sh
+# Banjo-Kazooie: past "Press Start" to the file screen, then a new game
+INPUT="4200 4212 START;4260 4272 START;5200 5212 A" tools/dolphin/run.sh ROM 200
+```
+
+`DOLPHIN_ARGS` adds Dolphin options, for example to run closer to a real
+console:
+
+- `-C Dolphin.Core.CPUCore=0`: the interpreter instead of the JIT (slow)
+- `-C Dolphin.Core.AccurateCPUCache=True`: emulate the data cache
+- `-C Dolphin.Core.FallbackRegion=2 -C SYSCONF.IPL.E60=False -C SYSCONF.IPL.AR=True`:
+  a European (PAL 50 Hz), 16:9 Wii
+
+Only one run at a time: runs share `.dolphin/` (frames, log, SD card).
+
+## Measuring speed
+
+A `DOLPHIN_LOG=1` build also logs `BENCH vi=N ms=T frames=F` every 300 VIs:
+the Wii time taken to reach VI N, and the frames drawn by then. Run at a real
+Wii's clock, with no frame limit and no frame dumps, and compare T at the same
+N between builds:
+
+```sh
+OVERCLOCK=1.0 DUMP_FRAMES=0 tools/dolphin/run.sh ROM 60 LimitVIs=0 FPS=0
+grep -o 'BENCH.*' .dolphin/user/Logs/dolphin.log
+```
+
+Banjo-Kazooie's intro is deterministic (runs agree within 0.1%), GoldenEye's
+less so. Dolphin's timing is an approximation of the Wii's (it doesn't model
+the caches), so confirm a speed-up on a Wii. Equal frame counts at each VI
+between builds are a quick sign that the emulation still behaves the same.
+
 ## Dolphin settings, and why
 
 - **MMU on.** GoldenEye runs code from TLB-mapped memory; without the MMU it

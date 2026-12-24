@@ -28,8 +28,10 @@
 
 static inline int16_t clamp_s16(int_fast32_t x)
 {
-    x = (x < INT16_MIN) ? INT16_MIN: x;
-    x = (x > INT16_MAX) ? INT16_MAX: x;
+    /* One test for both bounds (x fits when its low 16 bits, sign extended,
+     * are x): the clamp itself is rare */
+    if ((int16_t)x != x)
+        x = (x < 0) ? INT16_MIN : INT16_MAX;
 
     return x;
 }

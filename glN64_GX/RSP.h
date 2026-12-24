@@ -62,4 +62,18 @@ DWORD WINAPI RSP_ThreadProc( LPVOID lpParameter );
 #endif
 void RSP_LoadMatrix( f32 mtx[4][4], u32 address );
 
+#ifdef __GX__
+// Commands that leave the GX state alone: triangles queued before one are
+//   drawn in the same batch as those after it. The vertices are transformed
+//   when they are loaded, and OGL_AddTriangle draws the queued triangles
+//   before any state change; any other command draws them first
+//   (RSP_ProcessDList)
+static inline bool RSP_ContinuesTriangles( u32 cmd )
+{
+	return cmd == G_TRI1 || cmd == G_TRI2 || cmd == G_TRI4 || cmd == G_QUAD ||
+	       cmd == G_DMA_TRI || cmd == G_VTX || cmd == G_MTX || cmd == G_POPMTX ||
+	       cmd == G_DL || cmd == G_ENDDL;
+}
+#endif
+
 #endif

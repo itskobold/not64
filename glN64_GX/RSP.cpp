@@ -336,8 +336,18 @@ void RSP_ProcessDList()
 		RSP.PC[RSP.PCi] += 8;
 		RSP.nextCmd = _SHIFTR( *(u32*)&RDRAM[RSP.PC[RSP.PCi]], 24, 8 );
 
+#ifdef __GX__
+		if (OGL.numTriangles && !RSP_ContinuesTriangles( RSP.cmd ))
+			OGL_DrawTriangles();
+#endif // __GX__
+
 		GBI.cmd[RSP.cmd]( w0, w1 );
 	}
+
+#ifdef __GX__
+	if (OGL.numTriangles)
+		OGL_DrawTriangles();
+#endif // __GX__
 
 #ifdef __GX__
 	// Save the frame as soon as it is drawn, which also copies it to RDRAM:

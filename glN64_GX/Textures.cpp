@@ -535,6 +535,7 @@ const struct
 
 void TextureCache_Init()
 {
+	if (++TMEMgen == 0) TMEMgen = 1;
 	cache.current[0] = NULL;
 	cache.current[1] = NULL;
 	cache.top = NULL;
@@ -674,6 +675,37 @@ static BOOL TextureCache_IsPinned( CachedTexture *texture )
 	       ;
 }
 
+// Textures by hash, for TextureCache_Update and _UpdateBackground to find
+//   (the LRU list is for eviction only)
+#define TEXTURE_HASH_SIZE 1024
+static CachedTexture *textureHash[TEXTURE_HASH_SIZE];
+
+static inline CachedTexture **TextureCache_Bucket( u32 hash )
+{
+	return &textureHash[(hash ^ (hash >> 10) ^ (hash >> 20)) & (TEXTURE_HASH_SIZE - 1)];
+}
+
+static void TextureCache_HashInsert( CachedTexture *texture )
+{
+	CachedTexture **bucket = TextureCache_Bucket( texture->hash );
+	texture->hashNext = *bucket;
+	*bucket = texture;
+	texture->hashLinked = TRUE;
+}
+
+static void TextureCache_HashUnlink( CachedTexture *texture )
+{
+	if (!texture->hashLinked)
+		return;
+	for (CachedTexture **p = TextureCache_Bucket( texture->hash ); *p; p = &(*p)->hashNext)
+		if (*p == texture)
+		{
+			*p = texture->hashNext;
+			break;
+		}
+	texture->hashLinked = FALSE;
+}
+
 void TextureCache_RemoveBottom()
 {
 	CachedTexture *newBottom = cache.bottom->higher;
@@ -683,6 +715,7 @@ void TextureCache_RemoveBottom()
 #endif // !__GX__
 
 	cache.cachedBytes -= cache.bottom->textureBytes;
+	TextureCache_HashUnlink( cache.bottom );
 
 	if (cache.bottom->frameBufferTexture)
 		FrameBuffer_RemoveBuffer( cache.bottom->address );
@@ -707,6 +740,7 @@ void TextureCache_RemoveBottom()
 
 void TextureCache_Remove( CachedTexture *texture )
 {
+	TextureCache_HashUnlink( texture );
 #ifdef __GX__
 	if (texture->frameBufferTexture)
 		FrameBuffer_RemoveBuffer( texture->address );
@@ -1174,6 +1208,152 @@ void TextureCache_LoadBackground( CachedTexture *texInfo )
 #endif // __GX__
 }
 
+#ifdef __GX__
+// The TMEM texel each GX texel column and row reads: the clamp, mask and
+//   mirror of the generic loops in TextureCache_Load, computed once a texture
+#define TEX_FAST_MAX 1024
+static u16 texFastTx[TEX_FAST_MAX], texFastTy[TEX_FAST_MAX];
+
+// The generic loops with the texel function known: GX tiles of 8x4 1-byte,
+//   4x4 2-byte and 4x4 4-byte (AR and GB halves) texels
+template <GetTexelFunc GetTexel>
+static void TextureCache_Convert1( CachedTexture *texInfo, u8 *dest, u16 line )
+{
+	const u8 palette = texInfo->palette;
+	for (u32 y = 0; y < texInfo->realHeight; y += 4)
+	{
+		u64 *src[4];
+		u16 i[4];
+		for (int k = 0; k < 4; k++)
+		{
+			u16 ty = texFastTy[y + k];
+			src[k] = &TMEM[(texInfo->tMem + line * ty) & 0x1FF];
+			i[k] = (ty & 1) << 1;
+		}
+		for (u32 x = 0; x < texInfo->realWidth; x += 8)
+		{
+			const u16 *tx = &texFastTx[x];
+			__asm__ volatile("dcbz %y0" : "=Z"(*dest) :: "memory");
+			u8 *d = dest;
+			for (int k = 0; k < 4; k++)
+				for (int l = 0; l < 8; l++)
+					*d++ = (u8) GetTexel( src[k], tx[l], i[k], palette );
+			__asm__ volatile("dcbf %y0" : "=Z"(*dest) :: "memory");
+			dest += 32;
+		}
+	}
+	_sync();
+}
+
+template <GetTexelFunc GetTexel>
+static void TextureCache_Convert2( CachedTexture *texInfo, u8 *dest, u16 line )
+{
+	const u8 palette = texInfo->palette;
+	for (u32 y = 0; y < texInfo->realHeight; y += 4)
+	{
+		u64 *src[4];
+		u16 i[4];
+		for (int k = 0; k < 4; k++)
+		{
+			u16 ty = texFastTy[y + k];
+			src[k] = &TMEM[(texInfo->tMem + line * ty) & 0x1FF];
+			i[k] = (ty & 1) << 1;
+		}
+		for (u32 x = 0; x < texInfo->realWidth; x += 4)
+		{
+			const u16 *tx = &texFastTx[x];
+			__asm__ volatile("dcbz %y0" : "=Z"(*dest) :: "memory");
+			u16 *d = (u16*)dest;
+			for (int k = 0; k < 4; k++)
+				for (int l = 0; l < 4; l++)
+					*d++ = (u16) GetTexel( src[k], tx[l], i[k], palette );
+			__asm__ volatile("dcbf %y0" : "=Z"(*dest) :: "memory");
+			dest += 32;
+		}
+	}
+	_sync();
+}
+
+template <GetTexelFunc GetTexel>
+static void TextureCache_Convert4( CachedTexture *texInfo, u8 *dest, u16 line )
+{
+	for (u32 y = 0; y < texInfo->realHeight; y += 4)
+	{
+		u64 *src[4];
+		u16 i[4];
+		for (int k = 0; k < 4; k++)
+		{
+			u16 ty = texFastTy[y + k];
+			src[k] = &TMEM[(texInfo->tMem + line * ty) & 0x1FF];
+			i[k] = (ty & 1) << 1;
+		}
+		for (u32 x = 0; x < texInfo->realWidth; x += 4)
+		{
+			const u16 *tx = &texFastTx[x];
+			__asm__ volatile("dcbz %y0" : "=Z"(dest[0]) :: "memory");
+			__asm__ volatile("dcbz %y0" : "=Z"(dest[32]) :: "memory");
+			u16 *d = (u16*)dest;
+			for (int k = 0; k < 4; k++)
+				for (int l = 0; l < 4; l++)
+				{
+					d[0] =	(u16) GetTexel( src[k], tx[l], i[k], 0 );	// AARR texels
+					d[16] =	(u16) GetTexel( src[k], tx[l], i[k], 1 );	// GGBB texels -> next 32B block
+					d++;
+				}
+			__asm__ volatile("dcbf %y0" : "=Z"(dest[0]) :: "memory");
+			__asm__ volatile("dcbf %y0" : "=Z"(dest[32]) :: "memory");
+			dest += 64;
+		}
+	}
+	_sync();
+}
+
+// Converts with a specialized loop where there is one for the texel function
+static bool TextureCache_ConvertFast( CachedTexture *texInfo, u8 *dest, u16 line, GetTexelFunc GetTexel,
+                                      u16 clampSClamp, u16 maskSMask, u16 mirrorSBit,
+                                      u16 clampTClamp, u16 maskTMask, u16 mirrorTBit )
+{
+	if ((texInfo->GXrealWidth > TEX_FAST_MAX) || (texInfo->GXrealHeight > TEX_FAST_MAX))
+		return false;
+
+	void (*convert)( CachedTexture*, u8*, u16 ) = NULL;
+	if      (GetTexel == GXGetI4_IA4)			convert = TextureCache_Convert1<GXGetI4_IA4>;
+	else if (GetTexel == GXGetIA31_IA4)			convert = TextureCache_Convert1<GXGetIA31_IA4>;
+	else if (GetTexel == GXGetIA44_IA4)			convert = TextureCache_Convert1<GXGetIA44_IA4>;
+	else if (GetTexel == GXGetRGBA5551_RGB5A3)	convert = TextureCache_Convert2<GXGetRGBA5551_RGB5A3>;
+	else if (GetTexel == GXGetCI4RGBA_RGB5A3)	convert = TextureCache_Convert2<GXGetCI4RGBA_RGB5A3>;
+	else if (GetTexel == GXGetCI8RGBA_RGB5A3)	convert = TextureCache_Convert2<GXGetCI8RGBA_RGB5A3>;
+	else if (GetTexel == GXGetCI16RGBA_RGB5A3)	convert = TextureCache_Convert2<GXGetCI16RGBA_RGB5A3>;
+	else if (GetTexel == GXGetCI4IA_IA8)		convert = TextureCache_Convert2<GXGetCI4IA_IA8>;
+	else if (GetTexel == GXGetCI8IA_IA8)		convert = TextureCache_Convert2<GXGetCI8IA_IA8>;
+	else if (GetTexel == GXGetCI16IA_IA8)		convert = TextureCache_Convert2<GXGetCI16IA_IA8>;
+	else if (GetTexel == GXGetI8_IA8)			convert = TextureCache_Convert2<GXGetI8_IA8>;
+	else if (GetTexel == GXGetIA88_IA8)			convert = TextureCache_Convert2<GXGetIA88_IA8>;
+	else if (GetTexel == GXGetRGBA8888_RGBA8)	convert = TextureCache_Convert4<GXGetRGBA8888_RGBA8>;
+	else if (GetTexel == GXGetUYVY8888_RGBA8)	convert = TextureCache_Convert4<GXGetUYVY8888_RGBA8>;
+	if (!convert)
+		return false;
+
+	for (u32 x = 0; x < texInfo->GXrealWidth; x++)
+	{
+		u16 tx = min( (u16)x, clampSClamp ) & maskSMask;
+		if (x & mirrorSBit)
+			tx ^= maskSMask;
+		texFastTx[x] = tx;
+	}
+	for (u32 y = 0; y < texInfo->GXrealHeight; y++)
+	{
+		u16 ty = min( (u16)y, clampTClamp ) & maskTMask;
+		if (y & mirrorTBit)
+			ty ^= maskTMask;
+		texFastTy[y] = ty;
+	}
+
+	convert( texInfo, dest, line );
+	return true;
+}
+#endif // __GX__
+
 void TextureCache_Load( CachedTexture *texInfo )
 {
 	u8 *dest = NULL, *scaledDest;
@@ -1309,7 +1489,11 @@ void TextureCache_Load( CachedTexture *texInfo )
 #ifdef __GX__
 	texInfo->GXtexture = (u16*) dest;
 
-	if (!cache.enable2xSaI)
+	if (!cache.enable2xSaI &&
+	    TextureCache_ConvertFast( texInfo, dest, line, GetTexel,
+	                              clampSClamp, maskSMask, mirrorSBit, clampTClamp, maskTMask, mirrorTBit ))
+		;	// Done by a loop specialized for the format
+	else if (!cache.enable2xSaI)
 	{
 		switch(GXsize)
 		{
@@ -1685,7 +1869,7 @@ void TextureCache_UpdateBackground()
 			hash = Hash_Calculate( hash, &TMEM[0x100], 2048 );
 	}
 
-	CachedTexture *current = cache.top;
+	CachedTexture *current = *TextureCache_Bucket( hash );
 
  	while (current)
   	{
@@ -1702,7 +1886,7 @@ void TextureCache_UpdateBackground()
 			return;
 		}
 
-		current = current->lower;
+		current = current->hashNext;
 	}
 
 	cache.misses++;
@@ -1721,6 +1905,7 @@ void TextureCache_UpdateBackground()
 
 	cache.current[0]->address = gSP.bgImage.address;
 	cache.current[0]->hash = hash;
+	TextureCache_HashInsert( cache.current[0] );
 
 	cache.current[0]->format = gSP.bgImage.format;
 	cache.current[0]->size = gSP.bgImage.size;
@@ -1908,12 +2093,36 @@ void TextureCache_Update( u32 t )
 		maskHeight = 1 << gSP.textureTile[t]->maskt;
 	}
 
-	hash = TextureCache_CalculateHash( t, width, height );
+	// The hash is of TMEM: while TMEM is unchanged (TMEMgen), the same area
+	//   of it, read the same way, hashes the same
+	{
+		static struct
+		{
+			u32 gen, tmem, line, size, format, textureLUT, palette, width, height, hash;
+		} memo[2];	// gen 0: none (TMEMgen starts at 1)
+		gDPTile *tile = gSP.textureTile[t];
+		if ((memo[t].gen == TMEMgen) && (memo[t].tmem == tile->tmem) && (memo[t].line == tile->line) &&
+		    (memo[t].size == tile->size) && (memo[t].format == tile->format) &&
+		    (memo[t].textureLUT == gDP.otherMode.textureLUT) && (memo[t].palette == tile->palette) &&
+		    (memo[t].width == width) && (memo[t].height == height))
+			hash = memo[t].hash;
+		else
+		{
+			hash = TextureCache_CalculateHash( t, width, height );
+			memo[t].gen = TMEMgen;
+			memo[t].tmem = tile->tmem;
+			memo[t].line = tile->line;
+			memo[t].size = tile->size;
+			memo[t].format = tile->format;
+			memo[t].textureLUT = gDP.otherMode.textureLUT;
+			memo[t].palette = tile->palette;
+			memo[t].width = width;
+			memo[t].height = height;
+			memo[t].hash = hash;
+		}
+	}
 
-//	if (!TextureCache_Verify())
-//		current = cache.top;
-
-	current = cache.top;
+	current = *TextureCache_Bucket( hash );
  	while (current)
   	{
 		if ((current->hash == hash) &&
@@ -1946,7 +2155,7 @@ void TextureCache_Update( u32 t )
 			return;
 		}
 
-		current = current->lower;
+		current = current->hashNext;
 	}
 
 	cache.misses++;
@@ -1965,6 +2174,7 @@ void TextureCache_Update( u32 t )
 
 	cache.current[t]->address = gDP.textureImage.address;
 	cache.current[t]->hash = hash;
+	TextureCache_HashInsert( cache.current[t] );
 
 	cache.current[t]->format = gSP.textureTile[t]->format;
 	cache.current[t]->size = gSP.textureTile[t]->size;

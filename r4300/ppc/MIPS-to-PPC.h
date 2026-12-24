@@ -48,10 +48,20 @@ void reset_code_addr(void);
    This data should be used to fill in addresses in pass two. */
 extern int  add_jump(int old_address, int is_li, int is_aa);
 extern int  is_j_out(int branch, int is_aa);
+extern int  get_src_rel(int rel, MIPS_instr* mips);
 extern int  is_j_dst(int i);
 // Use these for jumps that won't be known until later in compile time
 extern int  add_jump_special(int is_j);
 extern void set_jump_special(int which, int new_jump);
+// Labels, for branches between hot and cold code (whose final places are
+//   only known once the function is compiled)
+int  new_label(void);
+void set_label(int label);           // The label is the next instruction
+void gen_bc_label(int bo, int bi, int label);
+void gen_b_label(int label);
+// Code emitted between these goes out of line, after the function's code
+void cold_begin(void);
+void cold_end(void);
 // Set up appropriate register mappings
 void start_new_block(void);
 void start_new_mapping(void);

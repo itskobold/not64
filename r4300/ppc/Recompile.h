@@ -55,7 +55,17 @@ typedef struct func {
 	PowerPC_func_link_node* links_in;
 	PowerPC_func_node*      links_out;
 	PowerPC_instr** code_addr;
+	// Set (nonzero) by the recompiled code whenever it jumps out of this
+	//   func: its second chance when the code cache evicts by LRU
+	unsigned int   referenced;
+	// Its node in the code cache's heap (Recomp-Cache-Heap.c)
+	void*          cache_node;
 } PowerPC_func;
+
+// A jump out of a func that can be linked (genJumpTo) ends with a blrl that
+//   is patched into a branch to the destination, and begins with two nops,
+//   this far before the blrl, patched to load the destination func into r30
+#define JUMPTO_LINK_BACK 7
 
 PowerPC_func* find_func(PowerPC_func_node** root, unsigned int addr);
 void insert_func(PowerPC_func_node** root, PowerPC_func* func);
@@ -129,6 +139,30 @@ void dyna_tlb_page_changed(unsigned int vpage);
 // Code in the physical (KSEG0) page range [start, end) changed: free any
 //   code compiled from it through a TLB-mapped alias
 void invalidate_phys_aliases(unsigned int start, unsigned int end);
+
+/* The indirect jump cache: JR and JALR look their target up here in the
+   recompiled code, and jump straight to its code on a hit. dynarec() fills it.
+   An entry is cleared when its func is freed or moved, or when the TLB mapping
+   of its page changes. */
+typedef struct {
+	unsigned int   mips_pc;
+	PowerPC_instr* code;
+	PowerPC_func*  func;
+	unsigned int   pad;
+} JumpCacheEntry;
+#define JUMP_CACHE_SIZE 4096 // A power of 2
+#define JUMP_CACHE_INDEX(pc) (((pc) >> 2) & (JUMP_CACHE_SIZE-1))
+extern JumpCacheEntry* jump_cache;
+void jump_cache_init(void);
+void jump_cache_flush(void);
+void jump_cache_clear_func(PowerPC_func* func);
+void jump_cache_clear_page(unsigned int page);
+static inline void jump_cache_fill(unsigned int pc, PowerPC_func* func, PowerPC_instr* code){
+	JumpCacheEntry* e = &jump_cache[JUMP_CACHE_INDEX(pc)];
+	e->mips_pc = pc;
+	e->code = code;
+	e->func = func;
+}
 
 #ifdef HW_RVL
 #include "../../gc_memory/MEM2.h"

@@ -37,6 +37,7 @@ typedef struct _meta_node {
 	unsigned int  addr;
 	PowerPC_func* func;
 	unsigned int  size;
+	int           index; // In cacheHeap
 } CacheMetaNode;
 
 unsigned int nextLRU __attribute__((section(".sbss"))) = 0;
@@ -80,6 +81,8 @@ static void heapSwap(int i, int j){
 	CacheMetaNode* t = cacheHeap[i];
 	cacheHeap[i] = cacheHeap[j];
 	cacheHeap[j] = t;
+	cacheHeap[i]->index = i;
+	cacheHeap[j]->index = j;
 }
 
 static void heapUp(int i){
@@ -132,6 +135,7 @@ static void heapPush(CacheMetaNode* node){
 	}
 	// Simply add it to the end of the heap
 	// No need to heapUp since its the most recently used
+	node->index = heapSize;
 	cacheHeap[heapSize++] = node;
 }
 
@@ -147,11 +151,11 @@ void RecompCache_UnlinkIncoming(PowerPC_func* func){
 	for(link = func->links_in; link != NULL; link = next_link){
 		next_link = link->next;
 		
-		GEN_ORI(*(link->branch-10), 0, 0, 0);
-		GEN_ORI(*(link->branch-9), 0, 0, 0);
+		GEN_ORI(*(link->branch-JUMPTO_LINK_BACK), 0, 0, 0);
+		GEN_ORI(*(link->branch-(JUMPTO_LINK_BACK-1)), 0, 0, 0);
 		GEN_BLR(*link->branch, 1); // Set the linking branch to blrl
-		DCStoreRange(link->branch-10, 11*sizeof(PowerPC_instr));
-		ICInvalidateRange(link->branch-10, 11*sizeof(PowerPC_instr));
+		DCStoreRange(link->branch-JUMPTO_LINK_BACK, (JUMPTO_LINK_BACK+1)*sizeof(PowerPC_instr));
+		ICInvalidateRange(link->branch-JUMPTO_LINK_BACK, (JUMPTO_LINK_BACK+1)*sizeof(PowerPC_instr));
 		
 		remove_func(&link->func->links_out, func);
 		MetaCache_Free(link);
@@ -167,11 +171,11 @@ static void unlink_func(PowerPC_func* func){
 	for(link = func->links_in; link != NULL; link = next_link){
 		next_link = link->next;
 		
-		GEN_ORI(*(link->branch-10), 0, 0, 0);
-		GEN_ORI(*(link->branch-9), 0, 0, 0);
+		GEN_ORI(*(link->branch-JUMPTO_LINK_BACK), 0, 0, 0);
+		GEN_ORI(*(link->branch-(JUMPTO_LINK_BACK-1)), 0, 0, 0);
 		GEN_BLR(*link->branch, 1); // Set the linking branch to blrl
-		DCStoreRange(link->branch-10, 11*sizeof(PowerPC_instr));
-		ICInvalidateRange(link->branch-10, 11*sizeof(PowerPC_instr));
+		DCStoreRange(link->branch-JUMPTO_LINK_BACK, (JUMPTO_LINK_BACK+1)*sizeof(PowerPC_instr));
+		ICInvalidateRange(link->branch-JUMPTO_LINK_BACK, (JUMPTO_LINK_BACK+1)*sizeof(PowerPC_instr));
 		
 		remove_func(&link->func->links_out, func);
 		MetaCache_Free(link);
@@ -208,6 +212,7 @@ static void unlink_func(PowerPC_func* func){
 static void detach_func(PowerPC_func* func, unsigned int addr){
 	PowerPC_block* block = blocks_get(addr>>12);
 	if(block) remove_func(&block->funcs, func);
+	jump_cache_clear_func(func);
 	unlink_func(func);
 }
 
@@ -268,31 +273,40 @@ void RecompCache_FlushPending(void){
 	pendingFree = NULL;
 }
 
+static void renumber_lru(void){
+	// Handle nextLRU overflows
+	// By heap-sorting and assigning new LRUs
+	heapify();
+	// Since you can't do an in-place min-heap ascending-sort
+	//   I have to create a new heap
+	CacheMetaNode** newHeap = malloc(maxHeapSize * sizeof(CacheMetaNode*));
+	if(!newHeap){
+		// Can't renumber now: try again on the next update
+		nextLRU = 0x80000000;
+		return;
+	}
+	int i, savedSize = heapSize;
+	for(i=0; heapSize > 0; ++i){
+		newHeap[i] = heapPop();
+		newHeap[i]->func->lru = i;
+	}
+	free(cacheHeap);
+	cacheHeap = newHeap;
+	for(i=0; i<savedSize; ++i) cacheHeap[i]->index = i;
+
+	nextLRU = heapSize = savedSize;
+}
+
 static inline void update_lru(PowerPC_func* func){
 	func->lru = nextLRU++;
+	// Its LRU only grew: sift it down, so the heap stays ordered and
+	//   release() can pop without rebuilding it
+	CacheMetaNode* n = func->cache_node;
+	if(n && n->index < heapSize && cacheHeap[n->index] == n)
+		heapDown(n->index);
 
-	if(!nextLRU || nextLRU>0x80000000){
-		// Handle nextLRU overflows
-		// By heap-sorting and assigning new LRUs
-		heapify();
-		// Since you can't do an in-place min-heap ascending-sort
-		//   I have to create a new heap
-		CacheMetaNode** newHeap = malloc(maxHeapSize * sizeof(CacheMetaNode*));
-		if(!newHeap){
-			// Can't renumber now: try again on the next update
-			nextLRU = 0x80000000;
-			return;
-		}
-		int i, savedSize = heapSize;
-		for(i=0; heapSize > 0; ++i){
-			newHeap[i] = heapPop();
-			newHeap[i]->func->lru = i;
-		}
-		free(cacheHeap);
-		cacheHeap = newHeap;
-
-		nextLRU = heapSize = savedSize;
-	}
+	if(!nextLRU || nextLRU>0x80000000)
+		renumber_lru();
 }
 
 static void release(int minNeeded){
@@ -300,8 +314,7 @@ static void release(int minNeeded){
 	int toFree = minNeeded * 2; // Free 2x what is needed
 	CacheMetaNode* kept[MAX_PINNED];
 	int numKept = 0;
-	// Restore the heap properties to pop the LRU
-	heapify();
+	// The heap is kept ordered (update_lru, heapPush), so the LRU is on top
 	// Release nodes' memory until we've freed enough
 	while(toFree > 0 && heapSize > 0){
 		// Pop the LRU to be freed
@@ -309,6 +322,15 @@ static void release(int minNeeded){
 		// Never evict a function the caller is still using
 		if(is_pinned(n->func) && numKept < MAX_PINNED){
 			kept[numKept++] = n;
+			continue;
+		}
+		// Recompiled code jumped out of it since it was last considered
+		//   (linked jumps don't update the LRU): give it another chance
+		if(n->func->referenced){
+			n->func->referenced = 0;
+			n->func->lru = nextLRU++;
+			heapPush(n);
+			heapUp(heapSize-1);
 			continue;
 		}
 		// Let the dynarec know this function no longer exists
@@ -326,6 +348,8 @@ static void release(int minNeeded){
 		heapPush(kept[--numKept]);
 		heapUp(heapSize-1);
 	}
+	if(!nextLRU || nextLRU>0x80000000)
+		renumber_lru();
 }
 
 void RecompCache_Alloc(unsigned int size, unsigned int address, PowerPC_func* func){
@@ -356,6 +380,7 @@ void RecompCache_Alloc(unsigned int size, unsigned int address, PowerPC_func* fu
 	cacheSize += size;
 	newBlock->func->code = code;
 	newBlock->func->code_addr = code_addr;
+	func->cache_node = newBlock;
 	// Add it to the heap
 	heapPush(newBlock);
 	// Make this function the LRU
@@ -366,6 +391,7 @@ void RecompCache_Realloc(PowerPC_func* func, unsigned int new_size){
 	// Remove any func links first since the code is about to change:
 	//   nothing may patch the old code once it is freed
 	unlink_func(func);
+	jump_cache_clear_func(func);
 	// There should be no need for the code to be preserved
 	__lwp_heap_free(cache, func->code);
 	func->code = NULL;
@@ -387,43 +413,51 @@ void RecompCache_Realloc(PowerPC_func* func, unsigned int new_size){
 	unpin_funcs(1);
 	
 	// Update the size for the cache
-	int i;
-	for(i=heapSize-1; i>=0; --i){
-		if(cacheHeap[i]->func == func){
-			cacheSize += new_size - cacheHeap[i]->size;
-			cacheHeap[i]->size = new_size;
-			break;
-		}
+	CacheMetaNode* n = func->cache_node;
+	if(n && n->index < heapSize && cacheHeap[n->index] == n){
+		cacheSize += new_size - n->size;
+		n->size = new_size;
 	}
 }
 
-void RecompCache_Free(unsigned int addr){
+// The heap index of the func compiled from addr, or -1
+static int find_node(unsigned int addr){
 	int i;
-	CacheMetaNode* n = NULL;
-	// Find the corresponding node
-	for(i=heapSize-1; i>=0; --i){
-		if(cacheHeap[i]->addr == addr){
-			n = cacheHeap[i];
-			// Remove from the heap, keeping the moved element in order
-			heapSwap(i, --heapSize);
-			if(i < heapSize){
-				heapUp(i);
-				heapDown(i);
-			}
-			cacheSize -= n->size;
-			if(RecompCache_InJIT){
-				// It may be executing: only make it unreachable for now
-				defer_free(n->func, addr);
-			} else {
-				// The dynarec must not link from this func any more
-				mark_func_freed(n->func);
-				free_func(n->func, addr);
-			}
-			// Free the cache node
-			free(n);
-			return;
-		}
+	PowerPC_block* block = blocks_get(addr>>12);
+	if(block){
+		PowerPC_func* func = find_func(&block->funcs, addr);
+		CacheMetaNode* n = func ? func->cache_node : NULL;
+		if(n && n->addr == addr && n->index < heapSize && cacheHeap[n->index] == n)
+			return n->index;
 	}
+	// Not found through its block: search the heap
+	for(i=heapSize-1; i>=0; --i)
+		if(cacheHeap[i]->addr == addr) return i;
+	return -1;
+}
+
+void RecompCache_Free(unsigned int addr){
+	// Find the corresponding node
+	int i = find_node(addr);
+	if(i < 0) return;
+	CacheMetaNode* n = cacheHeap[i];
+	// Remove from the heap, keeping the moved element in order
+	heapSwap(i, --heapSize);
+	if(i < heapSize){
+		heapUp(i);
+		heapDown(i);
+	}
+	cacheSize -= n->size;
+	if(RecompCache_InJIT){
+		// It may be executing: only make it unreachable for now
+		defer_free(n->func, addr);
+	} else {
+		// The dynarec must not link from this func any more
+		mark_func_freed(n->func);
+		free_func(n->func, addr);
+	}
+	// Free the cache node
+	free(n);
 }
 
 void RecompCache_Update(PowerPC_func* func){
@@ -457,16 +491,17 @@ void RecompCache_Link(PowerPC_func* src_func, PowerPC_instr* src_instr,
 	unpin_funcs(2);
 	
 	// Actually link the funcs
-	GEN_LIS(*(src_instr-10), DYNAREG_FUNC, (unsigned int)dst_func>>16);
-	GEN_ORI(*(src_instr-9), DYNAREG_FUNC,DYNAREG_FUNC, (unsigned int)dst_func);
+	GEN_LIS(*(src_instr-JUMPTO_LINK_BACK), DYNAREG_FUNC, (unsigned int)dst_func>>16);
+	GEN_ORI(*(src_instr-(JUMPTO_LINK_BACK-1)), DYNAREG_FUNC,DYNAREG_FUNC, (unsigned int)dst_func);
 	GEN_B(*src_instr, (PowerPC_instr*)dst_instr-src_instr, 0, 0);
-	DCStoreRange(src_instr-10, 11*sizeof(PowerPC_instr));
-	ICInvalidateRange(src_instr-10, 11*sizeof(PowerPC_instr));
+	DCStoreRange(src_instr-JUMPTO_LINK_BACK, (JUMPTO_LINK_BACK+1)*sizeof(PowerPC_instr));
+	ICInvalidateRange(src_instr-JUMPTO_LINK_BACK, (JUMPTO_LINK_BACK+1)*sizeof(PowerPC_instr));
 	
 //	end_section(LINK_SECTION);
 }
 
 void RecompCache_Init(void){
+	jump_cache_init();
 	if(!cache){
 		cache = malloc(sizeof(heap_cntrl));
 		if(!cache) abort();

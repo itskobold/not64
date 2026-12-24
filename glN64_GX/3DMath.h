@@ -295,7 +295,7 @@ MultMatrix_Loop:
 			
 			"psq_st      4, 0(%2), 0, 0  \n"
 			"psq_st      6, 8(%2), 0, 0  \n"
-			:: "r" (m1+i), "r" (m0), "r" (dst+i)
+			:: "b" (m1+i), "b" (m0), "b" (dst+i)
 			:  "r0", "fr2", "fr3", "fr4", "fr5", "fr6",
 			   "memory");
 	}
@@ -529,7 +529,7 @@ inline void TransformVertex( float vtx[4], float mtx[4][4] )//, float perspNorm 
 		"psq_st     4, 0(%0), 0, 0 \n" // D0, D1 = fr4
 		"psq_st     6, 8(%0), 0, 0 \n" // D2, D3 = fr6
 		
-		:: "r" (vtx), "r" (mtx)
+		:: "b" (vtx), "b" (mtx)
 		:  "fr2", "fr3", "fr4", "fr5", "fr6",
 		   "r0", "memory");
 	
@@ -674,7 +674,7 @@ inline void TransformVector( float vec[3], float mtx[4][4] )
 		"psq_st     4, 0(%0), 0, 0 \n" // D0, D1 = fr4
 		"psq_st     6, 8(%0), 1, 0 \n" // D2     = fr6
 		
-		:: "r" (vec), "r" (mtx)
+		:: "b" (vec), "b" (mtx)
 		:  "fr2", "fr3", "fr4", "fr5", "fr6",
 		   "r0", "memory");
 

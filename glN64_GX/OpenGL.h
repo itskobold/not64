@@ -218,6 +218,7 @@ void OGL_SwapBuffers();
 void OGL_ReadScreen( void **dest, long *width, long *height );
 #ifdef __GX__
 void OGL_GXinitDlist();
+void OGL_GXinvalidateVtxState();
 void OGL_GXclearEFB();
 #endif // __GX__
 
