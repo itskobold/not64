@@ -131,7 +131,7 @@ void InputStatusBar::drawComponent(Graphics& gfx)
 		case PADTYPE_GAMECUBE:
 			u32 type;
 			type = SI_Probe((int)padAssign[i]);
-			controller_GC.available[(int)padAssign[i]] = (type == SI_GC_CONTROLLER || type == SI_GC_WAVEBIRD || type == SI_GC_STEERING) ? 1 : 0;
+			controller_GC.available[(int)padAssign[i]] = (type == SI_GC_CONTROLLER || type == SI_GC_WAVEBIRD || type == SI_GC_STEERING || ((type & (SI_TYPE_MASK | SI_GC_STANDARD)) == (SI_TYPE_GC | SI_GC_STANDARD)) || (PAD_ScanPads() & (1u << (int)padAssign[i]))) ? 1 : 0;
 			if (controller_GC.available[(int)padAssign[i]])
 			{
 				assign_controller(i, &controller_GC, (int)padAssign[i]);

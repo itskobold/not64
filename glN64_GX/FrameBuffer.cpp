@@ -31,6 +31,9 @@
 #include "gDP.h"
 #include "DepthBuffer.h"
 #include "VI.h"
+extern "C" {
+#include "../main/rom.h"
+}
 
 FrameBufferInfo frameBuffer;
 
@@ -325,10 +328,31 @@ static void FrameBuffer_CopyToRDRAM( FrameBuffer *buffer )
 		free(xOff);
 }
 
+// Only games whose N64 CPU reads the rendered color buffer back from RDRAM
+//   need the synchronous GX_DrawDone() + EFB-to-RDRAM copy; all other games
+//   either don't read it or sample it via RDP framebuffer textures (GX_CopyTex)
+//   with zero CPU-GPU pipeline stall.
+static bool FrameBuffer_NeedsRDRAMCopy()
+{
+	switch (ROM_HEADER.Cartridge_ID)
+	{
+		case 'BK': // Banjo-Kazooie (jigsaw transition)
+		case 'B7': // Banjo-Tooie (jigsaw transition)
+		case 'DO': // Donkey Kong 64
+		case 'JF': // Jet Force Gemini
+		case 'PF': // Pokemon Snap
+		case 'BH': // Body Harvest
+			return true;
+		default:
+			return false;
+	}
+}
+
 // Mark a saved color buffer for RDRAM readback once the current display list finishes
 static void FrameBuffer_QueueRDRAMCopy( FrameBuffer *buffer )
 {
-	if (buffer->height >= 2 &&
+	if (FrameBuffer_NeedsRDRAMCopy() &&
+		buffer->height >= 2 &&
 		(gDP.colorImage.format == G_IM_FMT_RGBA) &&
 		(buffer->startAddress != gDP.depthImageAddress) &&
 		(DepthBuffer_FindBuffer( buffer->startAddress ) == NULL))

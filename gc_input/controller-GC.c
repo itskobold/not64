@@ -195,9 +195,11 @@ static unsigned int filterStartZ(int Control, unsigned int b, int* menu)
 }
 
 static int available(int Control) {
-	u32 type;
-	type = SI_Probe(Control);
-	if(type == SI_GC_CONTROLLER || type == SI_GC_WAVEBIRD || type == SI_GC_STEERING){
+	u32 type = SI_Probe(Control);
+	u32 connected = PAD_ScanPads();
+	if((connected & (1u << Control)) ||
+	   type == SI_GC_CONTROLLER || type == SI_GC_WAVEBIRD || type == SI_GC_STEERING ||
+	   ((type & (SI_TYPE_MASK | SI_GC_STANDARD)) == (SI_TYPE_GC | SI_GC_STANDARD))){
 		controller_GC.available[Control] = 1;
 		return 1;
 	} else {
@@ -212,7 +214,8 @@ static int _GetKeys(int Control, BUTTONS * Keys, controller_config_t* config)
 	BUTTONS* c = Keys;
 	memset(c, 0, sizeof(BUTTONS));
 
-	if(!(connected & (PAD_CHAN0_BIT >> Control)))
+	// PAD_ScanPads() returns (1 << chan) bits 0..3, not PAD_CHAN0_BIT (0x80000000)
+	if(!(connected & (1u << Control)))
 		return 0;
 
 	unsigned int b = getButtons(Control);

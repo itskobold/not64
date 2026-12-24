@@ -18,6 +18,9 @@
 
 #include <stdio.h>
 
+// Read-ahead window (in 4KB pages) for direct-to-MEM2 sequential NAND reads
+#define VM_RA_PAGES      8
+
 // maximum virtual memory size
 #define MAX_VM_SIZE      (256*1024*1024)
 // maximum physical memory size
@@ -63,8 +66,8 @@ typedef struct
 {
 	// data must be fetched when paging in?
 	u16 committed  :  1;
-	// physical page index for this virtual page
-	u16 p_map_index: 12;
+	// physical page index for this virtual page (pmap_max == 4096 needs 13+ bits)
+	u16 p_map_index: 15;
 } vm_map;
 
 typedef union
@@ -93,6 +96,7 @@ typedef u8 vm_page[PAGE_SIZE];
 static p_map phys_map[4096];
 static vm_map virt_map[65536];
 static u16 pmap_max, pmap_head;
+static u32 vm_pages_max;
 
 static PTE* HTABORG;
 static vm_page* VM_Base;
@@ -360,6 +364,7 @@ void* VM_Init(size_t VMSize, size_t MEMSize)
 	VMSize = (VMSize+PAGE_SIZE-1)&PAGE_MASK;
 	MEMSize = (MEMSize+PAGE_SIZE-1)&PAGE_MASK;
 	VM_Base = (vm_page*)(0x80000000 - VMSize);
+	vm_pages_max = VMSize / PAGE_SIZE;
 	pmap_max = MEMSize / PAGE_SIZE;
 
 //	printf("VMSize %08x MEMSize %08x VM_Base %p pmap_max %u\n", VMSize, MEMSize, VM_Base, pmap_max);
@@ -605,6 +610,14 @@ int vm_dsi_handler(u32 dsisr, u32 dar)
 		from_oldest = 1;
 	}
 
+	// Mark the evicted virtual page as no longer mapped in RAM (whether clean or dirty)
+	if (phys_map[phys_index].valid)
+	{
+		u16 old_v = phys_map[phys_index].page_index;
+		if (virt_map[old_v].p_map_index == phys_index)
+			virt_map[old_v].p_map_index = pmap_max;
+	}
+
 	// purge phys_index if it's dirty
 	if (phys_map[phys_index].dirty)
 	{
@@ -660,14 +673,57 @@ int vm_dsi_handler(u32 dsisr, u32 dar)
 	}
 
 	// fetch virtual_index if it has been previously committed
+	u32 ra_count = 1;
 	if (virt_map[virt_index].committed)
 	{
-		if (!vm_page_read(virt_index*PAGE_SIZE, MEM_Base+phys_index, PAGE_SIZE))
+		// Direct-to-MEM2 sequential read-ahead: if the next physical pages
+		//   ahead of phys_index are already clean and valid, and the next
+		//   virtual pages are committed & unmapped with room in their PTEGs,
+		//   read up to VM_RA_PAGES (32 KB) in a single ISFS_Read directly
+		//   into MEM_Base + phys_index (no extra buffer, no memcpy, no dirty evictions).
+		if (from_oldest)
 		{
-			// Don't map the previous page's data in its place
-			DCZeroRange(MEM_Base+phys_index, PAGE_SIZE);
+			while (ra_count < VM_RA_PAGES &&
+			       phys_index + ra_count < pmap_max &&
+			       (u32)virt_index + ra_count < vm_pages_max &&
+			       (((u32)virt_index + ra_count) & 0x1FF) != 0 &&
+			       virt_map[virt_index + ra_count].committed &&
+			       virt_map[virt_index + ra_count].p_map_index >= pmap_max &&
+			       phys_map[phys_index + ra_count].valid &&
+			       !phys_map[phys_index + ra_count].locked &&
+			       !phys_map[phys_index + ra_count].dirty &&
+			       pteg_has_room(virt_index + ra_count))
+			{
+				PTE *rp = HTABORG + phys_map[phys_index + ra_count].pte_index;
+				pte_invalidate(rp);
+				if (rp->C)
+					break;
+				ra_count++;
+			}
+
+			for (u32 k = 1; k < ra_count; k++)
+			{
+				u16 pi = phys_index + k;
+				PTE *rp = HTABORG + phys_map[pi].pte_index;
+				u16 old_v = phys_map[pi].page_index;
+				tlbie(VM_Base + old_v);
+				rp->data[0] = 0;
+				pte_store(rp);
+				tlbie(VM_Base + old_v);
+				if (virt_map[old_v].p_map_index == pi)
+					virt_map[old_v].p_map_index = pmap_max;
+			}
+			if (pmap_head < phys_index + ra_count)
+				pmap_head = phys_index + ra_count;
+		}
+
+		if (!vm_page_read(virt_index*PAGE_SIZE, MEM_Base+phys_index, PAGE_SIZE*ra_count))
+		{
+			// Don't map the previous pages' data in their place
+			DCZeroRange(MEM_Base+phys_index, PAGE_SIZE*ra_count);
 			vm_io_error = 1;
 			stop = 1;
+			ra_count = 1;
 		}
 //		printf("VM page %d was fetched\n", virt_index);
 	}
@@ -676,21 +732,28 @@ int vm_dsi_handler(u32 dsisr, u32 dar)
 
 //	printf("VM page %u (0x%08x) replaced page %u (%p) @ %p\n", virt_index, DAR, phys_map[phys_index].page_index, VM_Base+phys_map[phys_index].page_index, MEM_Base+phys_index);
 
+	for (u32 k = 0; k < ra_count; k++)
 	{
-		PTE* pte = insert_pte(virt_index, MEM_VIRTUAL_TO_PHYSICAL(MEM_Base+phys_index), 0, 0b10);
+		u16 vi = virt_index + k;
+		u16 pi = phys_index + k;
+		PTE* pte = insert_pte(vi, MEM_VIRTUAL_TO_PHYSICAL(MEM_Base+pi), 0, 0b10);
 		if (!pte)
 		{
-			// No room even after freeing a slot in the PTEG: the access
-			//   can't be satisfied (a DSI loop otherwise)
-			phys_map[phys_index].valid = 0;
-			vm_io_error = 1;
-			stop = 1;
-			LWP_MutexUnlock(vm_mutex);
-			return 0;
+			phys_map[pi].valid = 0;
+			if (k == 0)
+			{
+				// No room even after freeing a slot in the PTEG: the access
+				//   can't be satisfied (a DSI loop otherwise)
+				vm_io_error = 1;
+				stop = 1;
+				LWP_MutexUnlock(vm_mutex);
+				return 0;
+			}
+			break;
 		}
-		virt_map[virt_index].p_map_index = phys_index;
-		phys_map[phys_index].page_index = virt_index;
-		phys_map[phys_index].pte_index = pte - HTABORG;
+		virt_map[vi].p_map_index = pi;
+		phys_map[pi].page_index = vi;
+		phys_map[pi].pte_index = pte - HTABORG;
 	}
 
 	LWP_MutexUnlock(vm_mutex);
