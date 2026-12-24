@@ -95,6 +95,8 @@ static button_t menu_combos[] = {
 	{ 0, WPAD_BUTTON_HOME, "Home" },
 };
 
+static int availableWM(int Control);
+
 static int _GetKeys(int Control, BUTTONS * Keys, controller_config_t* config,
                     int (*available)(int),
                     unsigned int (*getButtons)(WPADData*))
@@ -132,7 +134,9 @@ static int _GetKeys(int Control, BUTTONS * Keys, controller_config_t* config,
 	c->D_CBUTTON    = isHeld(config->CD);
 	c->U_CBUTTON    = isHeld(config->CU);
 
-	if(config->analog->mask == NUNCHUK_AS_ANALOG){
+	if(config->analog->mask == NUNCHUK_AS_ANALOG && wpad->exp.type != WPAD_EXP_NUNCHUK){
+		// a Remote alone: the stick stays centred
+	} else if(config->analog->mask == NUNCHUK_AS_ANALOG){
 		c->X_AXIS = getStickValue(&wpad->exp.nunchuk.js, STICK_X, 80);
 		c->Y_AXIS = getStickValue(&wpad->exp.nunchuk.js, STICK_Y, 80);
 	} else if(config->analog->mask == IR_AS_ANALOG){
@@ -150,7 +154,7 @@ static int _GetKeys(int Control, BUTTONS * Keys, controller_config_t* config,
 		c->X_AXIS = 512 - wpad->accel.y;
 		c->Y_AXIS = wpad->accel.z - 512;
 	} else if(config->analog->mask == BUTTON_AS_ANALOG){
-		if(!wpad->ir.raw_valid && wpad->exp.type == WPAD_EXP_NONE){
+		if(available == availableWM && !wpad->ir.raw_valid){ // held sideways
 			if(wpad->orient.roll <= 0.0f){
 				if(b & WPAD_BUTTON_DOWN)
 					c->X_AXIS = +80;
@@ -197,6 +201,11 @@ static int checkType(int Control, int type){
 
 	if(err != WPAD_ERR_NONE)
 		return -1;
+
+	// A Wii Remote alone is read as one with a Nunchuk nobody touches: WiiFlow has
+	// no page for it alone, so controller_Wiimote (held sideways) is never used
+	if(expType == WPAD_EXP_NONE)
+		expType = WPAD_EXP_NUNCHUK;
 	
 	switch(expType){
 	case WPAD_EXP_NONE:
@@ -237,6 +246,7 @@ static unsigned int getButtonsWM(WPADData* controller){
 
 static unsigned int getButtonsWMN(WPADData* controller){
 	unsigned int b = controller->btns_h;
+	if(controller->exp.type != WPAD_EXP_NUNCHUK) return b;
 
 	float stickX    = getStickValue(&controller->exp.nunchuk.js, STICK_X, 1);
 	float stickY    = getStickValue(&controller->exp.nunchuk.js, STICK_Y, 1);

@@ -155,8 +155,8 @@ void InputStatusBar::drawComponent(Graphics& gfx)
 			s32 err;
 			err = WPAD_Probe((int)padAssign[i], &type);
 			controller_Classic.available[(int)padAssign[i]] = (err == WPAD_ERR_NONE && type == WPAD_EXP_CLASSIC) ? 1 : 0;
-			controller_WiimoteNunchuk.available[(int)padAssign[i]] = (err == WPAD_ERR_NONE && type == WPAD_EXP_NUNCHUK) ? 1 : 0;
-			controller_Wiimote.available[(int)padAssign[i]] = (err == WPAD_ERR_NONE && type == WPAD_EXP_NONE) ? 1 : 0;
+			controller_WiimoteNunchuk.available[(int)padAssign[i]] = (err == WPAD_ERR_NONE && (type == WPAD_EXP_NUNCHUK || type == WPAD_EXP_NONE)) ? 1 : 0; // a Remote alone too
+			controller_Wiimote.available[(int)padAssign[i]] = 0;
 			if (controller_Classic.available[(int)padAssign[i]])
 			{
 				assign_controller(i, &controller_Classic, (int)padAssign[i]);
